@@ -134,8 +134,11 @@ export function registerInventoryComparison(app,deps){
         if(["inactivo","archived"].includes(p.status)||(!Array.isArray(r.locations)&&!(r.stages?.transit>0||r.stages?.production>0)))return [];
         const stock=Array.isArray(r.locations)?freeForDispatch(r.locations):null;
         const out={id:r.code,code:r.code,name:r.catalogName||r.name||r.code,stock,transit:r.stages?.transit??null,production:r.stages?.production??null,unit:r.unit||"",_catalogDispatch:true};
-        if(r.catalogSalesText)out.description=r.catalogSalesText;
-        if(byCode.has(r.code)&&!ambiguous.has(r.code))out.technical=Object.fromEntries(catalogSpecs.filter(k=>(typeof p[k]==="string"&&p[k].trim())||Number.isFinite(p[k])).map(k=>[k,p[k]]));
+        if(byCode.has(r.code)&&!ambiguous.has(r.code)){
+          const description=catalogDescription(p.description,p.shortDescription);
+          if(description)out.description=description;
+          out.technical=Object.fromEntries(catalogSpecs.filter(k=>(typeof p[k]==="string"&&p[k].trim())||Number.isFinite(p[k])).map(k=>[k,p[k]]));
+        }
         if(showSites&&Array.isArray(r.locations))out.dispatchSites=r.locations.filter(l=>dispatchPaths.has(l.name.trim().toUpperCase())&&l.quantity-l.reserved!==0).map(l=>({site:l.name.trim().toUpperCase(),free:l.quantity-l.reserved}));
         for(const k of ["brand","category","model","kva","kw","imageUrl","priceExpress","priceExpressPct","salePrice"])if(["number","string"].includes(typeof p[k]))out[k]=p[k];
         return [out];
