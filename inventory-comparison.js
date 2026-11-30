@@ -66,8 +66,7 @@ export async function comparison({odoo,readCol,readInventory}){
     const r=map.get(code);if(!r.catalogName&&p.name)r.catalogName=p.name;
     if(p.kva||p.kvaNumeric)r.power=String(p.kva||`${p.kvaNumeric} kVA`);}
   const staged=catalogStages(c),original=[...map.values()];
-  // Only the inventory comparison carries all three commercial tiers. Never add
-  // these fields to the separate seller-catalog projection or return cost fields.
+  // Commercial tiers are shared with the read-only seller catalog; costs are not.
   const tierKeys=["salePrice","priceExpress","priceExpressPct","priceDirect","priceDirectPct","priceAllies","priceAlliesPct"];
   try{
     const fields=await odoo.execute("product.product","fields_get",[],{attributes:["type"]});
@@ -134,13 +133,13 @@ export function registerInventoryComparison(app,deps){
         if(["inactivo","archived"].includes(p.status)||(!Array.isArray(r.locations)&&!(r.stages?.transit>0||r.stages?.production>0)))return [];
         const stock=Array.isArray(r.locations)?freeForDispatch(r.locations):null;
         const out={id:r.code,code:r.code,name:r.catalogName||r.name||r.code,stock,transit:r.stages?.transit??null,production:r.stages?.production??null,unit:r.unit||"",_catalogDispatch:true};
+        if(r.catalogSalesText)out.description=r.catalogSalesText;
         if(byCode.has(r.code)&&!ambiguous.has(r.code)){
-          const description=catalogDescription(p.description,p.shortDescription);
-          if(description)out.description=description;
+          Object.assign(out,r.sheetPrices||{});
           out.technical=Object.fromEntries(catalogSpecs.filter(k=>(typeof p[k]==="string"&&p[k].trim())||Number.isFinite(p[k])).map(k=>[k,p[k]]));
         }
         if(showSites&&Array.isArray(r.locations))out.dispatchSites=r.locations.filter(l=>dispatchPaths.has(l.name.trim().toUpperCase())&&l.quantity-l.reserved!==0).map(l=>({site:l.name.trim().toUpperCase(),free:l.quantity-l.reserved}));
-        for(const k of ["brand","category","model","kva","kw","imageUrl","priceExpress","priceExpressPct","salePrice"])if(["number","string"].includes(typeof p[k]))out[k]=p[k];
+        for(const k of ["brand","category","model","kva","kw","imageUrl"])if(!ambiguous.has(r.code)&&["number","string"].includes(typeof p[k]))out[k]=p[k];
         return [out];
       });res.json({physicalAt:inventory.physicalAt,products});
     }catch{res.status(503).json({message:"No se pudo verificar el catálogo."});}

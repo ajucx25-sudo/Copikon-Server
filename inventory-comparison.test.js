@@ -93,13 +93,15 @@ test("Catálogo de solo lectura para ventas: no concede acceso a campos de inven
  assert.equal((await fetch(`${base}/inventory/comparison`,opt)).status,403);
  const resp=await fetch(`${base}/seller-catalog`,opt);assert.equal(resp.status,200);
  const row=(await resp.json()).products.find(p=>p.code===sku);assert.ok(row);
- assert.equal(row.description,"Equipo de respaldo con cabina.");assert.equal("notes" in row,false);assert.equal("descriptionManual" in row,false);
+ assert.equal(row.description,"Nombre completo de Odoo");assert.equal("notes" in row,false);assert.equal("descriptionManual" in row,false);
  assert.deepEqual(row.technical,{voltage:"120/220",phases:3});
  for(const k of ["costPrice","locations","dispatchSites","orders","commercial","pending","credits"])assert.equal(k in row,false);
  const ir=await fetch(`${base}/seller-catalog`,{headers:{role:"generators-inventario"}});const i=(await ir.json()).products.find(p=>p.code===sku);assert.equal(i.stock,row.stock);assert.deepEqual(i.dispatchSites,[{site:"ATR/STOCK",free:1},{site:"GEN/STOCK",free:1}]);
  deps.readCol=async()=>[{code:sku,description:"",shortDescription:"Breve de Inventario"}];const get=async()=>(await(await fetch(`${base}/seller-catalog`,opt)).json()).products.find(p=>p.code===sku);
- assert.equal((await get()).description,"Breve de Inventario");deps.readCol=async()=>[{code:sku}];assert.equal((await get()).description,undefined);
- deps.readCol=async()=>[{code:sku,description:"Uno"},{code:sku,description:"Dos"}];const ambiguous=await get();assert.equal(ambiguous.description,undefined);assert.equal(ambiguous.technical,undefined);
+ const ats="ATS TRANSFER MODELO ATS-630 | RATING 630A | 120/220V 3PH | MARCA BAIFA";products[0].description_sale=ats;
+ assert.equal((await get()).description,ats);deps.readCol=async()=>[{code:sku,priceExpress:100,priceDirect:90,priceAllies:85}];const priced=await get();assert.deepEqual([priced.priceExpress,priced.priceDirect,priced.priceAllies],[100,90,85]);
+ deps.readCol=async()=>[{code:sku,description:"Uno"},{code:sku,description:"Dos"}];const ambiguous=await get();assert.equal(ambiguous.description,ats);assert.equal(ambiguous.technical,undefined);assert.equal(ambiguous.priceDirect,undefined);
+ products[0].company_id=[1,"Histórica"];assert.equal((await get()).description,undefined);
  }finally{s.close();}
 });
 
