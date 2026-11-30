@@ -111,6 +111,8 @@ function mockOdoo() {
 }
 test("Loader: complete historical read, confirmed/posted, company and product scope, read-only",async()=>{
   const o=mockOdoo(),result=await loadInventory(o,new Date("2026-11-10T12:00:00Z"));
+  assert.equal(result.operatingCompanyId,91);
+  assert.equal(result.rows[0].orders[0].companyId,91);
   assert.equal(result.rows[0].available,4);assert.equal(result.source,"odoo-po-invoices");
   const po=o.calls.find(c=>c[0]==="purchase.order.line"&&Array.isArray(c[1]))[1], inv=o.calls.find(c=>c[0]==="account.move.line")[1];
   assert.ok(po.some(c=>c[0]==="order_id.state" && c[2].includes("done")));

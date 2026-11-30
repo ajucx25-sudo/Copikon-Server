@@ -48,6 +48,7 @@ test("CTMQ4-400: BTO operativo no duplica el BTO histórico; conserva quants y r
  const read=async()=>(await comparison(deps)).rows.find(r=>r.code===code);
  let r=await read();assert.equal(r.locations.length,1);assert.equal(freeForDispatch(r.locations),2);assert.equal(r.commercial,-2);
  quants.push({id:8,product_id:52,location_id:2,quantity:3,reserved_quantity:1});r=await read();assert.equal(freeForDispatch(r.locations),4);
+ locations[0].complete_name="CCS/Stock";r=await read();assert.equal(freeForDispatch(r.locations),4);assert.equal(r.locations.some(l=>l.name==="CCS/Stock"),false);locations[0].complete_name="BTO/Stock";
  locations[0].company_id=locations[1].company_id;r=await read();assert.equal(r.locations,null);
 });
 test("incluye repuestos de generadores sin marca y conserva GEN y RMA por separado",async()=>{
@@ -87,7 +88,8 @@ test("Catálogo de solo lectura para ventas: no concede acceso a campos de inven
  assert.equal((await fetch(`${base}/inventory/comparison`,opt)).status,403);
  const resp=await fetch(`${base}/seller-catalog`,opt);assert.equal(resp.status,200);
  const row=(await resp.json()).products.find(p=>p.code===sku);assert.ok(row);
- for(const k of ["costPrice","locations","orders","commercial","pending","credits"])assert.equal(k in row,false);
+ for(const k of ["costPrice","locations","dispatchSites","orders","commercial","pending","credits"])assert.equal(k in row,false);
+ const ir=await fetch(`${base}/seller-catalog`,{headers:{role:"generators-inventario"}});const i=(await ir.json()).products.find(p=>p.code===sku);assert.equal(i.stock,row.stock);assert.deepEqual(i.dispatchSites,[{site:"ATR/STOCK",free:1},{site:"GEN/STOCK",free:1}]);
  }finally{s.close();}
 });
 

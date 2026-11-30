@@ -70,7 +70,7 @@ export function reconcileInventory({products, orders, purchaseLines, invoices, i
     g.received += received;
     g.pending += pending;
     const stage=l.purchaseStage??o.purchaseStage;
-    g.orders.push({orderId:o.id, lineId:l.id, orderName:o.name, ...(["transit","production"].includes(stage)?{purchaseStage:stage}:{}), state:o.state,
+    g.orders.push({orderId:o.id, lineId:l.id, orderName:o.name, companyId:id(o.company_id), ...(stage?{purchaseStage:stage}:{}), state:o.state,
       qtyOrdered:ordered, qtyReceived:received, qtyPending:pending, datePlanned:l.date_planned || null});
   }
   for (const l of unique(invoiceLines)) {
@@ -108,8 +108,9 @@ export async function loadInventory(odoo, now = new Date()) {
     norm(c.vat)==="J294654568" && /^(?:COPIKONCA|COPIKONVENEZUELACA)(?:J294654568)?$/.test(norm(c.name)));
   assert(companies.length > 0,"Compañía no verificable.");
   const companyIds = companies.map(c=>c.id), context = {allowed_company_ids:companyIds};
+  let stageMetadataOk=true;
   const [headerStage,lineStage]=await Promise.all(["purchase.order","purchase.order.line"].map(async model=>{
-    try{return purchaseStageField(await odoo.execute(model,"fields_get",[],{attributes:["type","selection"],context}));}catch{return null;}
+    try{return purchaseStageField(await odoo.execute(model,"fields_get",[],{attributes:["type","selection"],context}));}catch{stageMetadataOk=false;return null;}
   }));
   const fields = await odoo.execute("product.product","fields_get",[],{attributes:["type"]});
   const brands = ["x_studio_marca","x_studio_marca_1"].filter(f=>fields[f]);
@@ -128,7 +129,7 @@ export async function loadInventory(odoo, now = new Date()) {
   const orderIds = new Set(seedLines.map(l=>id(l.order_id)));
   const orders = await byIds(odoo,"purchase.order",[...orderIds],
     ["id","name","state","company_id",...(headerStage?[headerStage.field]:[])],context);
-  for(const o of orders)if(headerStage)o.purchaseStage=headerStage.decode(o[headerStage.field]);
+  for(const o of orders)if(headerStage&&o[headerStage.field])o.purchaseStage=headerStage.decode(o[headerStage.field])||"unknown";
   assert(orders.every(o=>companyIds.includes(id(o.company_id)) && ["purchase","done"].includes(o.state)),
     "PO no confirmada o fuera de compañía.");
   // Include every physical line of the identified BAIFA POs, not just generators.
@@ -164,7 +165,8 @@ export async function loadInventory(odoo, now = new Date()) {
   ],["id","move_id","product_id","product_uom_id","quantity"],50000,context);
   const invoices = await byIds(odoo,"account.move",invoiceLines.map(l=>id(l.move_id)),
     ["id","state","move_type","invoice_date","company_id"],context);
-  return {ok:true,schemaVersion:1,source:"odoo-po-invoices",complete:true,until,
+  const operating=companies.filter(c=>/^COPIKONCA(?:J294654568)?$/.test(norm(c.name)));
+  return {ok:true,schemaVersion:1,source:"odoo-po-invoices",complete:true,until,stageReadable:stageMetadataOk&&!!(headerStage||lineStage),operatingCompanyId:operating.length===1?operating[0].id:null,
     observedAt:new Date().toISOString(),companies:companies.map(c=>({id:c.id,name:c.name})),
     history:"Histórico de PO identificadas por productos BAIFA/TRPE/VTM y todas sus líneas físicas; sin saldo inicial manual.",
     ...reconcileInventory({products,orders,purchaseLines,invoices,invoiceLines,companyIds,until})};

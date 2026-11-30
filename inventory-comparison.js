@@ -1,4 +1,5 @@
 import {all} from "./baifa-client-sync.js";
+import {catalogStages} from "./catalog-stages.js";
 import {canAccessPath} from "./secure-access.js";
 const path="/api/generators/inventory/comparison";
 const dispatchPaths=new Set(["CCS/STOCK","BTO/STOCK","TDA-B/STOCK","INV/STOCK","ATR/STOCK","VAL/STOCK","MCY/STOCK","GEN/STOCK"]);
@@ -32,7 +33,7 @@ function dispatchReadings(buckets,locations,companies){
     groups.get(key).push({value:v,company:id(locations.get(lid).company_id)});
   }
   for(const group of groups.values()){
-    if(group.length===1){others.push(group[0].value);continue;}
+    if(group.length===1){if(operative===null||group[0].company===operative)others.push(group[0].value);continue;}
     const live=group.filter(g=>g.company===operative);
     if(live.length!==1||!group.every(g=>g.company===operative||companies.some(c=>c.id===g.company&&companyKey(c.name)==="COPIKONVENEZUELACA")))return null;
     others.push(live[0].value);
@@ -54,7 +55,7 @@ export async function comparison({odoo,readCol,readInventory}){
     if(!map.has(code))map.set(code,{code,name:p.name||code,commercial:null,pending:null,credits:null,locations:null});
     const r=map.get(code);if(!r.catalogName&&p.name)r.catalogName=p.name;
     if(p.kva||p.kvaNumeric)r.power=String(p.kva||`${p.kvaNumeric} kVA`);}
-  const original=[...map.values()];
+  const staged=catalogStages(c),original=[...map.values()];
   // Only the inventory comparison carries all three commercial tiers. Never add
   // these fields to the separate seller-catalog projection or return cost fields.
   const tierKeys=["salePrice","priceExpress","priceExpressPct","priceDirect","priceDirectPct","priceAllies","priceAlliesPct"];
@@ -99,7 +100,7 @@ export async function comparison({odoo,readCol,readInventory}){
         const v=buckets.get(lid)||{name:l.complete_name,warehouse:l.warehouse_id?.[1]||"Sin almacén asignado",quantity:0,reserved:0};v.quantity+=q.quantity;v.reserved+=q.reserved_quantity;buckets.set(lid,v);}
     }
     for(const r of rows)if(units.has(r.code)&&!conflict.has(r.code))r.locations=dispatchReadings(totals.get(r.code),locations,c.companies);
-    return {rows:rows.filter(r=>!r.physicalOnly||r.locations===null||r.locations.some(l=>l.quantity||l.reserved)),commercialAt:c.observedAt,physicalAt:new Date().toISOString()};
+    return {rows:rows.filter(r=>!r.physicalOnly||r.locations===null||r.locations.some(l=>l.quantity||l.reserved)).map(r=>({...r,stages:staged?(staged.get(r.code)||{transit:0,production:0}):null})),commercialAt:c.observedAt,physicalAt:new Date().toISOString()};
   }catch{return {rows:original.map(r=>({...r,locations:null})),commercialAt:c.observedAt,physicalAt:null};}
 }
 export function registerInventoryComparison(app,deps){
@@ -112,11 +113,13 @@ export function registerInventoryComparison(app,deps){
     try{const [inventory,catalog]=await Promise.all([load(),deps.readCol("erpProducts")]);
       if(!inventory.physicalAt)throw Error();
       const byCode=new Map(catalog.map(p=>[String(p.code||p.sku||"").trim(),p]));
+      const showSites=canAccessPath(req.verifiedUser,path,"GET");
       const products=inventory.rows.flatMap(r=>{
         const p=byCode.get(r.code)||{};
-        if(["inactivo","archived"].includes(p.status)||!Array.isArray(r.locations))return [];
-        const stock=freeForDispatch(r.locations);
-        const out={id:r.code,code:r.code,name:r.catalogName||r.name||r.code,stock,unit:r.unit||"",_catalogDispatch:true};
+        if(["inactivo","archived"].includes(p.status)||(!Array.isArray(r.locations)&&!(r.stages?.transit>0||r.stages?.production>0)))return [];
+        const stock=Array.isArray(r.locations)?freeForDispatch(r.locations):null;
+        const out={id:r.code,code:r.code,name:r.catalogName||r.name||r.code,stock,transit:r.stages?.transit??null,production:r.stages?.production??null,unit:r.unit||"",_catalogDispatch:true};
+        if(showSites&&Array.isArray(r.locations))out.dispatchSites=r.locations.filter(l=>dispatchPaths.has(l.name.trim().toUpperCase())&&l.quantity-l.reserved!==0).map(l=>({site:l.name.trim().toUpperCase(),free:l.quantity-l.reserved}));
         for(const k of ["brand","category","model","kva","kw","imageUrl","priceExpress","priceExpressPct","salePrice"])if(["number","string"].includes(typeof p[k]))out[k]=p[k];
         return [out];
       });res.json({physicalAt:inventory.physicalAt,products});

@@ -50,6 +50,8 @@ export function canAccessPath(user, path, method) {
   if(isLocationContactPath(path))return method==="PATCH" && !!user && !user.isPartner && user.level!=="partner_externo" &&
     (isAdministrator(user)||user.level==="coordinador"||permissionList(user.moduleAccess).includes("generators-posventa"));
   if(path==="/api/generators/inventory/product-sheet"&&method==="PATCH")return !!user&&!user.isPartner&&user.level!=="partner_externo"&&isAdministrator(user);
+  if ((/^\/api\/generators\/seller-catalog\/?$/.test(path)||isInventoryPath(path)) &&
+      (!user||user.isExternal||user.isExternalProvider||user.providerId!=null||user.level==="tecnico_externo")) return false;
   if (/^\/api\/generators\/seller-catalog\/?$/.test(path)) return !!user && ["GET","HEAD"].includes(method) &&
     !user.isPartner && user.level!=="partner_externo" && (isAdministrator(user) ||
     permissionList(user.moduleAccess).some(m=>["generators-inventario","generators-ventas"].includes(m)));
