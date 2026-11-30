@@ -7,6 +7,14 @@ export function freeForDispatch(locations){return Math.max(0,locations.filter(l=
 const id=v=>Array.isArray(v)?v[0]:v;
 const positive=v=>Number.isSafeInteger(v)&&v>0;
 const requireValue=v=>{if(!v)throw Error("Lectura de inventario incompleta");};
+export function catalogDescription(p,salesText){
+  for(const value of [p.descriptionManual===true?p.description:null,salesText,p.shortDescription]){
+    if(typeof value!=="string")continue;
+    const text=value.replace(/<\s*(script|style)\b[^>]*>[\s\S]*?<\/\s*\1\s*>/gi,"").replace(/<br\s*\/?>|<\/(?:p|div|li)>/gi,"\n").replace(/<\/?[a-z][^>]*>/gi,"").replace(/&(nbsp|amp|quot|lt|gt|apos);/gi,(_,k)=>({nbsp:" ",amp:"&",quot:'"',lt:"<",gt:">",apos:"'"})[k.toLowerCase()]).replace(/[ \t]+/g," ").replace(/\n\s*\n/g,"\n").trim();
+    if(text&&![p.model,p.name,p.code].some(v=>typeof v==="string"&&v.trim().toLocaleLowerCase("es")===text.toLocaleLowerCase("es")))return text;
+  }
+  return "";
+}
 // Compare dispatch paths only, not balances: equal numbers can be genuine stock.
 // Within the RIF-verified companies the current company is COPIKON C.A.;
 // the historical COPIKON VENEZUELA C.A. can have an identically named location.
@@ -79,10 +87,15 @@ export async function comparison({odoo,readCol,readInventory}){
     const prods=[], seen=new Set();
     for(let n=0;n<codes.length;n+=300)prods.push(...await all(odoo,"product.product",[
       ["default_code","in",codes.slice(n,n+300)],["type","in",["product","consu"]],"|",["company_id","=",false],["company_id","in",companies]],
-      ["id","default_code","uom_id",...(withPrices?priceFields:[])],50000,context));
+      [...new Set(["id","default_code","uom_id",...(withPrices?priceFields:[]),...(fields.description_sale&&fields.company_id?["description_sale","company_id"]:[])])],50000,context));
     const priceVariants=new Map();
     for(const p of prods){if(!priceVariants.has(p.default_code))priceVariants.set(p.default_code,[]);priceVariants.get(p.default_code).push(p);}
-    for(const r of rows)r.odooSale=withPrices?inventoryOdooSale(priceVariants.get(r.code)||[],c.companies):null;
+    for(const r of rows){
+      const variants=priceVariants.get(r.code)||[];
+      r.odooSale=withPrices?inventoryOdooSale(variants,c.companies):null;
+      if(operative.length===1){const current=variants.filter(p=>id(p.company_id)===operative[0].id),eligible=current.length?current:variants.filter(p=>p.company_id===false);
+        if(eligible.length===1&&typeof eligible[0].description_sale==="string")r.catalogSalesText=eligible[0].description_sale;}
+    }
     const byId=new Map(),units=new Map(),conflict=new Set();
     for(const p of prods){const code=p.default_code,u=id(p.uom_id);requireValue(map.has(code)&&positive(p.id)&&positive(u)&&!byId.has(p.id));byId.set(p.id,code);
       if(units.has(code)&&units.get(code)!==u)conflict.add(code);units.set(code,u);
@@ -119,6 +132,7 @@ export function registerInventoryComparison(app,deps){
         if(["inactivo","archived"].includes(p.status)||(!Array.isArray(r.locations)&&!(r.stages?.transit>0||r.stages?.production>0)))return [];
         const stock=Array.isArray(r.locations)?freeForDispatch(r.locations):null;
         const out={id:r.code,code:r.code,name:r.catalogName||r.name||r.code,stock,transit:r.stages?.transit??null,production:r.stages?.production??null,unit:r.unit||"",_catalogDispatch:true};
+        const description=catalogDescription({...p,name:out.name,code:r.code},r.catalogSalesText);if(description)out.description=description;
         if(showSites&&Array.isArray(r.locations))out.dispatchSites=r.locations.filter(l=>dispatchPaths.has(l.name.trim().toUpperCase())&&l.quantity-l.reserved!==0).map(l=>({site:l.name.trim().toUpperCase(),free:l.quantity-l.reserved}));
         for(const k of ["brand","category","model","kva","kw","imageUrl","priceExpress","priceExpressPct","salePrice"])if(["number","string"].includes(typeof p[k]))out[k]=p[k];
         return [out];

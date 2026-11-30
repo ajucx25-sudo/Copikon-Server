@@ -79,7 +79,8 @@ test("la consulta no se ejecuta sin acceso a Inventario",async()=>{
  }finally{s.close();}
 });
 test("Catálogo de solo lectura para ventas: no concede acceso a campos de inventario",async()=>{
- const {deps}=fixture();const app=express();
+ const {deps}=fixture();const app=express(),read=deps.readCol;
+ deps.readCol=async(...args)=>[...await read(...args),{code:sku,descriptionManual:true,description:"Equipo de respaldo con cabina.",notes:"Solo para Inventario"}];
  app.use((req,res,next)=>{if(req.headers.role)req.verifiedUser={level:"vendedor",moduleAccess:JSON.stringify([req.headers.role])};next()});
  registerInventoryComparison(app,deps);
  const s=app.listen(0,"127.0.0.1");await new Promise(r=>s.once("listening",r));
@@ -88,6 +89,7 @@ test("Catálogo de solo lectura para ventas: no concede acceso a campos de inven
  assert.equal((await fetch(`${base}/inventory/comparison`,opt)).status,403);
  const resp=await fetch(`${base}/seller-catalog`,opt);assert.equal(resp.status,200);
  const row=(await resp.json()).products.find(p=>p.code===sku);assert.ok(row);
+ assert.equal(row.description,"Equipo de respaldo con cabina.");assert.equal("notes" in row,false);assert.equal("descriptionManual" in row,false);
  for(const k of ["costPrice","locations","dispatchSites","orders","commercial","pending","credits"])assert.equal(k in row,false);
  const ir=await fetch(`${base}/seller-catalog`,{headers:{role:"generators-inventario"}});const i=(await ir.json()).products.find(p=>p.code===sku);assert.equal(i.stock,row.stock);assert.deepEqual(i.dispatchSites,[{site:"ATR/STOCK",free:1},{site:"GEN/STOCK",free:1}]);
  }finally{s.close();}
