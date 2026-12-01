@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {summarizeUnitClose,loadUnitClose} from "./baifa-unit-close.js";
+import {summarizeUnitClose,loadUnitClose,attachUnitLines} from "./baifa-unit-close.js";
+test("equipment kVA is never guessed from ambiguous thousands or ranges",async()=>{
+  const p={id:2,type:"consu",categ_id:[1,"GENERADORES ELECTRICOS"],uom_id:[1,"Unidad"]};
+  const l={id:3,move_id:[7,"FAC"],company_id:[12,"C"],product_id:[2,"G"],product_uom_id:p.uom_id,quantity:1,price_unit:50,price_subtotal:50,price_total:58};
+  const api={searchRead:async(m)=>m==="product.product"?[p]:[l]};
+  for(const [rating,expected] of [["1.500",null],["1,500",null],["1 500",null],["180/200",null],["1500",1500],["77,5",77.5]]){
+    p.name=`Generador ${rating} kVA`;const u=await attachUnitLines(api,{rows:[{invoiceId:7}]});assert.equal(u.rows[0].lines[0].kva,expected);assert.equal(u.rows[0].lines[0].countable,true);
+  }
+});
 const range={from:"2026-10-01",until:"2026-10-31"};
 const currencies=[{id:2,name:"USD",decimal_places:2}];
 const row={id:1,name:"QA-1",company_id:[12,"Copikon"],branch_id:[41,"N-COPIKON GENERATOR"],

@@ -84,3 +84,27 @@ export async function loadUnitClose(odoo, range, verifiedCompanies) {
   const currencies=await byIds(odoo,"res.currency",moves.map(m=>id(m.currency_id)),["id","name","decimal_places"],context);
   return summarizeUnitClose(moves,currencies,range);
 }
+
+// Extend only the authenticated monthly report, never accept document IDs from the browser.
+export async function attachUnitLines(odoo,unit){
+  const context={allowed_company_ids:[12]}, docs=new Map(unit.rows.map(r=>[r.invoiceId,r]));
+  const lines=docs.size?await all(odoo,"account.move.line",[
+    ["company_id","=",12],["move_id.branch_id","=",41],["move_id","in",[...docs.keys()]],["display_type","=","product"]
+  ],["id","move_id","company_id","product_id","product_uom_id","name","quantity","price_unit","price_subtotal","price_total"],50000,context):[];
+  const products=new Map((await byIds(odoo,"product.product",lines.map(l=>id(l.product_id)),["id","name","default_code","type","categ_id","uom_id"],context)).map(p=>[p.id,p]));
+  const seen=new Set(), byDoc=new Map();
+  for(const l of lines){
+    const mid=id(l.move_id),pid=id(l.product_id),p=products.get(pid);
+    check(docs.has(mid)&&id(l.company_id)===12&&validId(l.id)&&!seen.has(l.id)&&(!pid||p)&&[l.quantity,l.price_subtotal,l.price_unit,l.price_total].every(Number.isFinite),"Renglón no verificable.");
+    seen.add(l.id);
+    const name=String(p?.name||"").normalize("NFD").replace(/\p{Diacritic}/gu,"").toUpperCase().replace(/^\[[^\]]+\]\s*/,"");
+    const cat=String(p?.categ_id?.[1]||"").normalize("NFD").replace(/\p{Diacritic}/gu,"").toUpperCase().split("/").pop().trim();
+    const generator=cat==="GENERADORES ELECTRICOS"&&p?.type!=="service"&&/^(GENERADOR(?:ES)?|GENERATOR|GENSET|GRUPO ELECTROGENO|PLANTA ELECTRICA)\b/.test(name)&&!/\b(?:ALQUILER|ARRENDAMIENTO|SERVICIO|REPUESTO)\b/.test(name.split(/\/\/|\|/)[0]);
+    const ratings=[...new Set([...name.matchAll(/(\d+(?:[.,]\d+)?)\s*KVA\b/g)].map(m=>Number(m[1].replace(",","."))))];
+    const ambiguous=/\d\s*[/–-]\s*\d+(?:[.,]\d+)?\s*KVA\b|\d[.,\s]\d{3}(?:[.,]\d+)?\s*KVA\b/.test(name);
+    const kva=generator&&ratings.length===1&&ratings[0]>0&&!ambiguous?ratings[0]:null;
+    const line={id:l.id,description:String(l.name||p?.name||"Concepto sin descripción"),code:p?.default_code||"",qty:l.quantity,uom:l.product_uom_id?.[1]||"",unitPrice:l.price_unit,subtotal:l.price_subtotal,total:l.price_total,generator,kva,countable:generator&&Number.isInteger(l.quantity)&&id(l.product_uom_id)===id(p.uom_id)&&/^(unit(?:s|\(s\))?|unidad(?:es|\(es\))?|und|uds?)\.?$/i.test(String(l.product_uom_id?.[1]||"").trim())};
+    if(!byDoc.has(mid))byDoc.set(mid,[]);byDoc.get(mid).push(line);
+  }
+  return {...unit,rows:unit.rows.map(r=>({...r,lines:byDoc.get(r.invoiceId)||[]}))};
+}
