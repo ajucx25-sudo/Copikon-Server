@@ -88,9 +88,15 @@ export async function loadUnitClose(odoo, range, verifiedCompanies) {
 // Extend only the authenticated monthly report, never accept document IDs from the browser.
 export async function attachUnitLines(odoo,unit){
   const context={allowed_company_ids:[12]}, docs=new Map(unit.rows.map(r=>[r.invoiceId,r]));
-  const lines=docs.size?await all(odoo,"account.move.line",[
-    ["company_id","=",12],["move_id.branch_id","=",41],["move_id","in",[...docs.keys()]],["display_type","=","product"]
-  ],["id","move_id","company_id","product_id","product_uom_id","name","quantity","price_unit","price_subtotal","price_total"],50000,context):[];
+  const headers=await byIds(odoo,"account.move",[...docs.keys()],["id","company_id","branch_id","invoice_line_ids"],context);
+  const owner=new Map();
+  for(const h of headers){
+    check(docs.has(h.id)&&id(h.company_id)===12&&id(h.branch_id)===41&&Array.isArray(h.invoice_line_ids),"Factura fuera de alcance.");
+    for(const lid of h.invoice_line_ids){check(validId(lid)&&!owner.has(lid)&&owner.size<50000,"Referencia de renglón inválida.");owner.set(lid,h.id)}
+  }
+  const records=await byIds(odoo,"account.move.line",[...owner.keys()],["id","move_id","company_id","display_type","product_id","product_uom_id","name","quantity","price_unit","price_subtotal","price_total"],context);
+  check(records.every(l=>owner.has(l.id)&&owner.get(l.id)===id(l.move_id)&&id(l.company_id)===12)&&new Set(records.map(l=>l.id)).size===owner.size,"Renglones incompletos o fuera de alcance.");
+  const lines=records.filter(l=>l.display_type===false||l.display_type===null||l.display_type==="product");
   const products=new Map((await byIds(odoo,"product.product",lines.map(l=>id(l.product_id)),["id","name","default_code","type","categ_id","uom_id"],context)).map(p=>[p.id,p]));
   const seen=new Set(), byDoc=new Map();
   for(const l of lines){
