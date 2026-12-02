@@ -35,7 +35,7 @@ import { registerBaifaClientSync, isBaifaSyncPath } from "./baifa-client-sync.js
 import { registerMonthlyClose } from "./baifa-monthly-close.js";
 import { registerInventory, isInventoryPath } from "./generators-inventory.js";
 import { registerInventory as registerBaifaInventory, createInventoryReader } from "./baifa-inventory.js";
-import {registerPurchaseQuotes} from "./inventory-purchase-quotes.js";
+import {registerProductFlow} from "./inventory-product-flow.js";
 import {comparison,registerInventoryComparison} from "./inventory-comparison.js";
 import {registerInventorySheet,gallerySchema} from "./inventory-sheet.js";
 import {photoFromSync,photoFromEdit,withCatalogLock} from "./catalog-photo.js";
@@ -363,7 +363,7 @@ registerBaifaClientSync(app, {odoo, readCol, pool, wrap});
 registerMonthlyClose(app, {odoo, wrap});
 registerInventory(app, {odoo, wrap});
 registerBaifaInventory(app, {odoo, wrap, readInventory: readBaifaInventory});
-registerPurchaseQuotes(app,{odoo,wrap,readCol,readInventory:readBaifaInventory});
+registerProductFlow(app,{odoo,wrap,readCol,readInventory:readBaifaInventory});
 registerInventoryComparison(app,{odoo,readCol,readInventory:readBaifaInventory});
 registerInventorySheet(app,{readCol,pool,inInventory:async code=>(await comparison({odoo,readCol,readInventory:readBaifaInventory})).rows.find(r=>r.code===code)});
 const soldPark=soldParkRefresh({pool,odoo,readCol,writeCol});

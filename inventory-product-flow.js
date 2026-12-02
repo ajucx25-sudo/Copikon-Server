@@ -1,0 +1,26 @@
+import {all,byIds} from "./baifa-client-sync.js";
+import {localScope} from "./inventory-comparison.js";
+import {allocateInventoryPurchase} from "./inventory-purchase-allocation.js";
+const id=v=>Array.isArray(v)?v[0]:v,positive=n=>Number.isSafeInteger(n)&&n>0,ok=v=>{if(!v)throw Error("Datos de compras sin verificar")};
+export async function readProductFlow({odoo,readCol,readInventory}){
+ const [base,catalog]=await Promise.all([readInventory(),readCol("erpProducts")]);const co=base?.operatingCompanyId;
+ ok(positive(co)&&base.complete&&Array.isArray(base.rows)&&Array.isArray(catalog));
+ const ctx={allowed_company_ids:[co]},codes=[...new Set([...base.rows.map(r=>r.code),...catalog.filter(localScope).map(p=>p.code||p.sku)].filter(Boolean))];
+ const rows=new Map(),products=new Map(),purchases=new Map(),seen=new Set(),alerts=new Set(),conflictingLinks=new Set();
+ for(let offset=0;offset<codes.length;offset+=250){
+ const chunk=codes.slice(offset,offset+250),ps=await all(odoo,"product.product",[["default_code","in",chunk],["type","in",["product","consu"]]],["id","default_code","name","uom_id"],50000,ctx);
+ for(const p of ps){ok(positive(p.id)&&!products.has(p.id)&&chunk.includes(p.default_code)&&id(p.uom_id)&&p.uom_id[1]);products.set(p.id,p);const code=p.default_code;if(!rows.has(code))rows.set(code,{code,name:p.name,unit:p.uom_id[1],uom:id(p.uom_id),lines:[],transit:0,production:0});if(rows.get(code).uom!==id(p.uom_id))alerts.add(code)}
+ const ids=ps.map(p=>p.id);if(!ids.length)continue;
+ const po=await all(odoo,"purchase.order.line",[["company_id","=",co],["product_id","in",ids],["order_id.state","in",["purchase","done"]]],["id","company_id","product_id","order_id","product_uom","product_qty","qty_received"],50000,ctx);
+ const orders=await byIds(odoo,"purchase.order",po.map(p=>id(p.order_id)),["id","name","company_id","state"],ctx),om=new Map(orders.map(o=>[o.id,o]));
+ for(const l of po){const p=products.get(id(l.product_id)),o=om.get(id(l.order_id));ok(p&&ids.includes(p.id)&&o&&o.name&&id(o.company_id)===co&&id(l.company_id)===co&&["purchase","done"].includes(o.state)&&positive(l.id)&&!purchases.has(l.id));if(id(l.product_uom)!==id(p.uom_id))alerts.add(p.default_code);purchases.set(l.id,{p,l,o,net:0,docs:new Set()})}
+ const bills=await all(odoo,"account.move.line",[["company_id","=",co],["product_id","in",ids],["move_id.state","=","posted"],["move_id.move_type","in",["in_invoice","in_refund"]],"|",["display_type","=","product"],["display_type","=",false]],["id","company_id","product_id","move_id","purchase_line_id","product_uom_id","quantity"],50000,ctx);
+ const moves=await byIds(odoo,"account.move",bills.map(b=>id(b.move_id)),["id","name","state","move_type","company_id"],ctx),mm=new Map(moves.map(m=>[m.id,m]));
+ for(const b of bills){const p=products.get(id(b.product_id)),m=mm.get(id(b.move_id)),line=purchases.get(id(b.purchase_line_id));ok(positive(b.id)&&!seen.has(b.id)&&p&&ids.includes(p.id)&&m&&m.name&&m.state==="posted"&&["in_invoice","in_refund"].includes(m.move_type)&&id(m.company_id)===co&&id(b.company_id)===co);seen.add(b.id);
+ if(!line||line.p.id!==p.id||id(b.product_uom_id)!==id(p.uom_id)||!Number.isFinite(b.quantity)||b.quantity<0){alerts.add(p.default_code);if(positive(id(b.purchase_line_id)))conflictingLinks.add(id(b.purchase_line_id));continue}
+ line.net+=b.quantity*(m.move_type==="in_refund"?-1:1);line.docs.add(m.name)}
+ }
+ for(const {p,l,o,net,docs} of purchases.values()){const r=rows.get(p.default_code);if(conflictingLinks.has(l.id))alerts.add(r.code);const v=allocateInventoryPurchase({state:o.state,ordered:l.product_qty,received:l.qty_received,billedNet:net});for(const k of ["transit","production"]){r[k]=v[k]===null||r[k]===null?null:r[k]+v[k]}if(!v.transit&&!v.production)continue;r.lines.push({id:l.id,order:o.name,bills:[...docs],unit:r.unit,transit:v.transit??0,production:v.production??0})}
+ return {ok:true,rows:[...rows.values()].map(({uom,...r})=>alerts.has(r.code)?{...r,transit:null,production:null,lines:[]}:r)};
+}
+export function registerProductFlow(app,deps){app.get("/api/generators/inventory/product-flow",deps.wrap(async(req,res)=>{res.setHeader("Cache-Control","no-store");if(!req.verifiedUser)return res.status(401).json({message:"Se requiere sesión."});if(Object.keys(req.query).length)return res.status(400).json({message:"Consulta no válida."});try{return res.json(await readProductFlow(deps))}catch{return res.status(502).json({message:"No se pudieron conciliar pedidos, facturas y recepciones."})}}))}
