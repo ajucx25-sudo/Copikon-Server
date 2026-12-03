@@ -31,6 +31,7 @@ import {isLocationContactPath,planLocationContact} from "./posventa-location-con
 import {registerWelcomes} from "./posventa-welcome.js";
 import {registerReceivables,base as receivablesPath,assertNoGeneratorsPlan} from "./generators-receivables.js";
 import {registerPayables} from "./generators-payables.js";
+import {registerServiceExecution,executionPath,executionSchema,protectOrderParts} from "./service-execution.js";
 import { registerBaifaClientSync, isBaifaSyncPath } from "./baifa-client-sync.js";
 import { registerMonthlyClose } from "./baifa-monthly-close.js";
 import { registerInventory, isInventoryPath } from "./generators-inventory.js";
@@ -81,6 +82,7 @@ async function ensureSchema() {
   await pool.query(compatSchema);
   await pool.query(dossierSchema);
   await pool.query(gallerySchema);
+  await pool.query(executionSchema);
 }
 
 async function readCol(key) {
@@ -91,6 +93,10 @@ async function readCol(key) {
 }
 
 async function writeCol(key, arr) {
+  if(key==="erpMaintenanceOrders"){
+    const tx=collectionContext.getStore();if(!tx)throw Error("La escritura de órdenes necesita transacción.");
+    protectOrderParts((await tx.query("SELECT order_id FROM generator_service_execution")).rows,await readCol(key),arr);
+  }
   if(guardedWork.has(key)){
     const needed=requiredProviders(key,await readCol(key),arr,await readCol("employees"));
     if(needed.length){
@@ -225,7 +231,7 @@ app.use(cors({
 }));
 const legacyJsonParser = express.json({ limit: "150mb" });
 // Document uploads authenticate before their smaller, route-specific JSON parser.
-app.use((req, res, next) => req.path.toLowerCase()===receivablesPath||[receivablesPath,SALES_DOCUMENTS_PATH,compatPath,dossierPath].some(p=>req.path.toLowerCase().startsWith(p+"/"))
+app.use((req, res, next) => req.path.toLowerCase()===receivablesPath||[executionPath,receivablesPath,SALES_DOCUMENTS_PATH,compatPath,dossierPath].some(p=>req.path.toLowerCase().startsWith(p+"/"))
   ? next() : legacyJsonParser(req, res, next));
 
 const wrap = (fn) => (req, res) =>
@@ -269,6 +275,7 @@ app.use("/api/notifications", wrap(async (req,res,next) => {
 }));
 registerReceivables(app,{sessions,odoo,readCol,writeCol,wrap});
 registerPayables(app,{sessions,odoo,wrap});
+registerServiceExecution(app,{sessions,odoo,pool:{query:(sql,...args)=>{const tx=collectionContext.getStore();if(!tx&&/^\s*(insert|update|delete)\b/i.test(sql))throw Error("La escritura del parte necesita transacción.");return (tx||pool).query(sql,...args)}},readCol,wrap});
 app.use(productAccess(sessions));
 registerCorrectiveCalendar(app,{sessions,readCol});
 registerDossiers(app,{pool,sessions,readCol});
