@@ -31,7 +31,7 @@ import { isEquipmentMutation, isPosventaEquipmentPath, validateEquipmentEdit } f
 import {isLocationContactPath,planLocationContact} from "./posventa-location-contact.js";
 import {registerWelcomes} from "./posventa-welcome.js";
 import {registerReceivables,base as receivablesPath,assertNoGeneratorsPlan} from "./generators-receivables.js";
-import {registerPayables} from "./generators-payables.js";
+import {registerPayables,payPrioritySchema} from "./generators-payables.js";
 import {registerServiceExecution,executionPath,executionSchema,protectOrderParts} from "./service-execution.js";
 import { registerBaifaClientSync, isBaifaSyncPath } from "./baifa-client-sync.js";
 import { registerMonthlyClose } from "./baifa-monthly-close.js";
@@ -80,6 +80,7 @@ async function ensureSchema() {
   )`);
   await pool.query("DELETE FROM secure_sessions WHERE expires_at < $1", [Date.now()]);
   await pool.query(workflowSchema);
+  await pool.query(payPrioritySchema);
   await pool.query(schemaIG);await expireIG(pool);setInterval(()=>expireIG(pool).catch(()=>console.error("[baifa-ig] Limpieza pendiente")),3600000).unref();
   await pool.query(compatSchema);
   await pool.query(dossierSchema);
@@ -277,7 +278,7 @@ app.use("/api/notifications", wrap(async (req,res,next) => {
   return res.sendStatus(405);
 }));
 registerReceivables(app,{sessions,odoo,readCol,writeCol,wrap});
-registerPayables(app,{sessions,odoo,wrap});
+registerPayables(app,{sessions,odoo,wrap,pool});
 registerServiceExecution(app,{sessions,odoo,pool:{query:(sql,...args)=>{const tx=collectionContext.getStore();if(!tx&&/^\s*(insert|update|delete)\b/i.test(sql))throw Error("La escritura del parte necesita transacción.");return (tx||pool).query(sql,...args)}},readCol,wrap});
 app.use(productAccess(sessions));
 registerCorrectiveCalendar(app,{sessions,readCol});
