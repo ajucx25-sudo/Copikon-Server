@@ -9,6 +9,7 @@
 
 import express from "express";
 import {schemaIG,registerIG,expireIG} from "./baifa-instagram-intake.js";
+import {oauthSchema,registerIgOAuth} from "./baifa-instagram-oauth.js";
 import compression from "compression";
 import cors from "cors";
 import pkg from "pg";
@@ -80,6 +81,7 @@ async function ensureSchema() {
   )`);
   await pool.query("DELETE FROM secure_sessions WHERE expires_at < $1", [Date.now()]);
   await pool.query(workflowSchema);
+  await pool.query(oauthSchema);
   await pool.query(payPrioritySchema);
   await pool.query(schemaIG);await expireIG(pool);setInterval(()=>expireIG(pool).catch(()=>console.error("[baifa-ig] Limpieza pendiente")),3600000).unref();
   await pool.query(compatSchema);
@@ -234,6 +236,7 @@ app.use(cors({
 }));
 const legacyJsonParser = express.json({ limit: "150mb" });
 registerIG(app,{pool,authenticate:req=>sessions.authenticate(req)});
+registerIgOAuth(app,{pool,authenticate:req=>sessions.authenticate(req)});
 // Document uploads authenticate before their smaller, route-specific JSON parser.
 app.use((req, res, next) => req.path.toLowerCase()===receivablesPath||[executionPath,receivablesPath,SALES_DOCUMENTS_PATH,compatPath,dossierPath].some(p=>req.path.toLowerCase().startsWith(p+"/"))
   ? next() : legacyJsonParser(req, res, next));
