@@ -302,11 +302,12 @@ app.use(["/api/technical-providers","/api/technical-certifications","/api/techni
     if(["GET","HEAD"].includes(req.method)){
       if(!rights.status)return res.status(403).json({message:"Sin permiso para consultar el directorio."});
       if(!rights.manager&&req.baseUrl.toLowerCase().includes("providers")){
-        const send=res.json.bind(res),summary=p=>Object.fromEntries(["id","name","companyName","type","region","specialties","active","city","yearsExperience"].filter(k=>Object.hasOwn(p,k)).map(k=>[k,p[k]]));res.json=body=>send(res.statusCode>=400?body:Array.isArray(body)?body.map(summary):summary(body));
+        const send=res.json.bind(res),summary=p=>Object.fromEntries(["id","name","companyName","type","affiliation","region","specialties","active","city","yearsExperience"].filter(k=>Object.hasOwn(p,k)).map(k=>[k,p[k]]));res.json=body=>send(res.statusCode>=400?body:Array.isArray(body)?body.map(summary):summary(body));
       }
       return next();
     }
     if(!rights.manager)return res.status(403).json({message:"Se requiere CEO o coordinación de Generators."});
+    if(req.baseUrl.toLowerCase().includes("providers") && (["POST","PUT"].includes(req.method) || Object.hasOwn(req.body || {},"affiliation")) && !["baifa","externo"].includes(req.body?.affiliation))return res.status(400).json({message:"Selecciona una vinculación válida: interno BAIFA o externo."});
     if(req.baseUrl.toLowerCase().includes("templates"))return next();
     if(req.method==="DELETE"||req.body?.id!=null||req.baseUrl.toLowerCase().replace(/\/$/,"").endsWith("certifications")&&req.method!=="POST")return res.status(409).json({message:"Se conserva la identidad y el historial. Inactiva el técnico o emite una nueva certificación."});
     if(req.baseUrl.toLowerCase().includes("certifications")&&(!req.body?.providerId||!(await readCol("technicalProviders")).some(p=>p.id===req.body.providerId)||!Array.isArray(req.body.answers)||!req.body.answers.length||!Array.isArray(req.body.competenciesCertified)||!Number.isFinite(req.body.globalScore)||!(Date.parse(req.body.expiresAt)>Date.parse(req.body.evaluatedAt))))return res.status(400).json({message:"Evaluación o vigencia del certificado inválida."});
