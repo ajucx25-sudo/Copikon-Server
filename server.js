@@ -25,6 +25,7 @@ import { registerPricelistsRoutes } from "./pricelists.js";
 import { registerPreventaRoutes } from "./preventa.js";
 import { registerShipmentsRoutes } from "./shipments.js";
 import { createSessions, safeUser, canAccessPath, verifyPassword, protectCredentials } from "./secure-access.js";
+import {purchaseRouteGuard,scopedPurchaseOrders} from "./purchases-route-guard.js";
 import { generalAccess, financeGuard, ownsNotice, daysToDate, noticeForBell } from "./general-collections-access.js";
 import { isClientMutation, isClientResource, validateClientCreate, validateClientEdit } from "./client-edit-access.js";
 import {collectionContext, requiresCollectionTransaction, runCollectionTransaction, isPricelistClientMutation} from "./client-collection-transactions.js";
@@ -254,6 +255,7 @@ const wrap = (fn) => (req, res) =>
   });
 
 const sessions = createSessions(pool, readCol, buildPartnerUser);
+app.use(purchaseRouteGuard(sessions));
 app.use("/api/admin/finanzas", financeGuard(sessions));
 app.use("/api/notifications", wrap(async (req,res,next) => {
   res.set("Cache-Control","private, no-store");
@@ -2570,6 +2572,11 @@ app.get("/api/erp/purchases", wrap(async (req, res) => {
 
   let orders = payload.orders || [];
   let lines = payload.lines || [];
+  if(req.baifaPurchaseScope){
+    const scoped=scopedPurchaseOrders(payload);
+    if(!scoped)return res.status(503).json({message:"No se pudo verificar la compañía de las compras."});
+    orders=scoped.orders;lines=scoped.lines;
+  }
 
   if (stateFilter.length) {
     orders = orders.filter(o => stateFilter.includes(o.state));
@@ -2591,6 +2598,7 @@ app.get("/api/erp/purchases", wrap(async (req, res) => {
     orderCount: orders.length,
     lineCount: lines.length,
     updatedAt: payload.updatedAt,
+    ...(req.baifaPurchaseScope?{companyId:12,supplierId:202455}:{}),
     breakdownByState: orders.reduce((acc, o) => {
       acc[o.state] = (acc[o.state] || 0) + 1;
       return acc;
