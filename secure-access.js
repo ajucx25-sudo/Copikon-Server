@@ -56,6 +56,8 @@ export function canAccessPath(user, path, method) {
     !user.isPartner && user.level!=="partner_externo" && (isAdministrator(user) ||
     permissionList(user.moduleAccess).some(m=>["generators-inventario","generators-ventas"].includes(m)));
   if (isInventoryPath(path)) {
+    if (/^\/api\/generators\/inventory\/product-flow\/?$/i.test(path) && permissionList(user?.moduleAccess).includes("generators-compras"))
+      return ["GET","HEAD"].includes(method) && !user.isPartner && user.level !== "partner_externo";
     return ["GET","HEAD"].includes(method) && !user?.isPartner && user?.level !== "partner_externo" &&
       (isAdministrator(user) || permissionList(user?.moduleAccess).includes("generators-inventario"));
   }
