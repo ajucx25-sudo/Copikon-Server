@@ -1,5 +1,13 @@
 import test from "node:test";import assert from "node:assert/strict";
 import {purchaseRouteGuard,scopedPurchaseOrders} from "./purchases-route-guard.js";
+import {randomBytes} from "node:crypto";
+test("La credencial técnica solo habilita el POST de sincronización; sin clave válida falla cerrada",async()=>{
+ const key=randomBytes(32).toString("base64url"),base="/api/erp/purchases",sync=base+"/sync-odoo";
+ async function call(path,method,provided,expected){let status=200,go=false;const req={path,method,query:{},headers:{"x-copikon-purchases-sync-key":provided}};
+ await purchaseRouteGuard({authenticate:async()=>null},{COPIKON_PURCHASES_SYNC_KEY:expected})(req,{sendStatus:n=>status=n,setHeader:()=>{}},()=>go=true);return [status,go,req.purchaseServiceSync===true]}
+ assert.deepEqual(await call(sync,"POST",key,key),[200,true,true]);
+ for(const [p,m,v,k] of [[sync,"GET",key,key],[base,"GET",key,key],[base+"/in-transit-stock","GET",key,key],[sync,"POST",key,undefined],[sync,"POST","corta","corta"],[sync,"POST",[key,key],key],[sync,"POST",randomBytes(32).toString("base64url"),key]])assert.deepEqual(await call(p,m,v,k),[401,false,false]);
+});
 test("Sesión obligatoria y alcance de Compras en todas las rutas",async()=>{
  const base="/api/erp/purchases",buy={moduleAccess:["generators-compras"]},admin={level:"ceo"};
  async function check(user,path,method="GET",scope){let status=200,go=false;const req={path,method,query:{scope}};
