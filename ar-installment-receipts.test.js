@@ -1,0 +1,21 @@
+import test from "node:test";import assert from "node:assert/strict";
+import {receiptFile,evidence} from "./ar-installment-receipts.js";
+const data=Buffer.from("%PDF-1.4 recibo ficticio QA").toString("base64"),f=receiptFile(data);
+const inv={id:27,partner_id:[3,"Cliente QA"],company_id:[12],currency_id:[2,"USD"],state:"posted"},receipt={reference:"PAGO/1",...f};
+function api({pay=true,duplicates=false,applied=100,curr=2,doc=true,bytes=data,ref="PAGO/1"}={}){return {searchRead:async(model,domain,fields,opts)=>{assert.deepEqual(opts.context.allowed_company_ids,[12]);if(model==="account.payment"){assert(domain.some(x=>x[0]==="company_id"&&x[2]===12)&&domain.some(x=>x[0]==="state"&&x[2]==="posted"));const p={id:1,name:ref,ref:false,move_id:[4],date:"2026-12-10"};return pay?duplicates?[p,{...p,id:2}]:[p]:[]}if(model==="account.partial.reconcile"){assert(domain.some(x=>x[0]==="debit_move_id.move_id"&&x[2]===27));assert(domain.some(x=>x[0]==="credit_move_id.move_id"&&x[2]===4));return applied?[{id:5,debit_currency_id:[curr],debit_amount_currency:applied}]:[]}if(model==="ir.attachment"){if(fields.includes("datas"))return [{id:7,datas:bytes}];assert(domain.some(x=>x[0]==="checksum"&&x[2]===f.sha1));return doc?[{id:7}]:[]}throw Error("Lectura inesperada")}}}
+test("Confirmación exige documento idéntico y pago aplicado al importe de la cuota",async()=>{let result=await evidence(api(),inv,receipt,100);assert.equal(result.status,"Pagada · Match");assert.equal(result.paymentDate,"2026-12-10");for(const opts of [{ref:"OTRO"},{pay:false},{duplicates:true},{applied:0},{applied:20},{curr:4},{doc:false},{bytes:Buffer.from("otro recibo").toString("base64")}])assert.notEqual((await evidence(api(opts),inv,receipt,100)).status,"Pagada · Match");assert.notEqual((await evidence(api(),{...inv,state:"cancel"},receipt,100)).status,"Pagada · Match")});
+test("No se aceptan HTML, archivos vacíos ni formatos inventados",()=>{for(const bad of ["","$$",Buffer.from("<html>test</html>").toString("base64")])assert.throws(()=>receiptFile(bad));assert.equal(f.mime,"application/pdf")});
+import express from "express";
+import {registerReceivables,base} from "./generators-receivables.js";
+test("API de recibos: acceso, duplicados, factura cerrada y fallo de verificación",async()=>{
+ const app=express();let user=null,saved=null,offline=false;const i={...inv,id:27,branch_id:[41],move_type:"out_invoice",name:"QA",amount_residual:0,payment_state:"paid"};
+ const plan={id:27,currency:"USD",revision:1,balance:100,rows:[{date:"2026-11-10",amount:100}]};
+ const db={release(){},query:async(sql,args)=>{if(sql.startsWith("INSERT")){if(saved)return {rowCount:0};saved={installment:1,reference:args[3],mime:args[4],contents:args[5],sha1:args[6],digest:args[7]};return {rowCount:1}}return {rows:saved?[saved]:[]}}};
+ registerReceivables(app,{sessions:{authenticate:async()=>user},odoo:{searchRead:async(m,...args)=>{if(m==="account.move")return [i];if(offline)throw Error("offline");return api().searchRead(m,...args)}},readCol:async()=>[plan],pool:{query:db.query,connect:async()=>db},wrap:fn=>(q,s,n)=>fn(q,s).catch(n)});
+ app.use((e,q,s,n)=>s.status(e.status||500).json({}));const srv=await new Promise(r=>{const s=app.listen(0,"127.0.0.1",()=>r(s))});const url="http://127.0.0.1:"+srv.address().port+base+"/recibos-cuotas";
+ try{assert.equal((await fetch(url+"/27/1/archivo")).status,401);user={id:3,isExternal:true};assert.equal((await fetch(url)).status,403);user={id:3,moduleAccess:["generators-administracion"]};
+ assert.equal((await(await fetch(url)).json()).plans[0].balance,0);const post=data=>fetch(url+"/27/1",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({data,revision:1,reference:"PAGO/1"})});
+ assert.equal((await post("bad")).status,400);assert.equal((await post(data)).status,201);assert.equal((await post(data)).status,409);const download=await fetch(url+"/27/1/archivo");assert.equal(download.headers.get("cache-control"),"no-store");assert.deepEqual(Buffer.from(await download.arrayBuffer()),f.b);
+ const read=async()=>(await(await fetch(url+"/27")).json()).rows[0];let row=await read();assert.equal(row.status,"Pagada · Match");assert.equal(row.date,"2026-11-10");offline=true;assert.equal((await read()).status,"Sin verificar en Odoo");
+ }finally{srv.closeAllConnections();srv.close()}
+});

@@ -1,5 +1,6 @@
 import {all,byIds} from "./baifa-client-sync.js";
 import express from "express";
+import {registerInstallmentReceipts} from "./ar-installment-receipts.js";
 import {isAdministrator,permissionList} from "./secure-access.js";
 export const base="/api/generators/administracion/cuentas-por-cobrar";
 const key="adminMaintenance:generatorsAR:v1",ctx={allowed_company_ids:[12]},states=["partial","not_paid"];
@@ -42,13 +43,15 @@ const legacyFor=(rows,id)=>rows.find(p=>Number(p.move_id)===id&&p.kind==="ar"&&!
 export async function assertNoGeneratorsPlan(readCol,p){
  if(p.kind==="ar"&&!["cancelled","paid"].includes(p.status)&&(await readCol(key)).some(plan=>plan.id===Number(p.move_id)))fail("Ya existe un plan activo para esta factura.",409);
 }
-export function registerReceivables(app,{sessions,odoo,readCol,writeCol,wrap}){
+export function registerReceivables(app,{sessions,odoo,readCol,writeCol,wrap,pool}){
  app.use(base,(req,res,next)=>{res.setHeader("Cache-Control","no-store");sessions.authenticate(req).then(u=>{if(!u)return res.status(401).json({message:"Inicia sesión."});if(!allowed(u))return res.status(403).json({message:"Se requiere acceso a Administración de Generators."});req.verifiedUser=u;next()}).catch(next)});
  app.get(base,wrap(async(_req,res)=>{const [list,plans,legacy]=await Promise.all([invoices(odoo),readCol(key),readCol("paymentPromises")]);const day=today(),map=new Map(plans.map(p=>[p.id,p]));res.json({day,items:list.map(i=>view(i,map.get(i.id),legacyFor(legacy,i.id),day))});}));
+ registerInstallmentReceipts(app,{base,odoo,readCol,pool,wrap});
  app.use(base,express.json({limit:"24kb"}));
  app.put(`${base}/:id(\\d+)/plan`,wrap(async(req,res)=>{const id=Number(req.params.id);if(!Number.isSafeInteger(id)||id<=0||String(id)!==req.params.id)fail("Factura no válida.");
  const [i]=await invoices(odoo,id);if(!i)fail("La factura ya no está abierta en la rama Generators.",409);
  const plans=await readCol(key),old=plans.find(p=>p.id===id),b=req.body;
+ if(old&&(await pool.query("SELECT 1 FROM gen_ar_receipt WHERE invoice_id=$1 LIMIT 1",[id])).rowCount)fail("Este plan tiene comprobantes vinculados. No se pueden reemplazar sus cuotas.",409);
  if(legacyFor(await readCol("paymentPromises"),id))fail("Esta factura ya tiene un plan en Administración general.",409);
  if(b?.revision!==(old?.revision||0)||b?.balance!==i.balance||b?.currency!==i.currency)fail("El plan o el saldo cambió. Actualiza la cartera y revisa los importes.",409);
  const rows=installments(b.rows,i),plan={id,revision:(old?.revision||0)+1,rows,currency:i.currency,balance:i.balance,by:req.verifiedUser.id,at:new Date().toISOString()};
