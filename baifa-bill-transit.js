@@ -1,14 +1,17 @@
+import {applyCommercialEvidence,reviewed} from "./baifa-commercial-evidence.js";
 import {all} from "./baifa-client-sync.js";
 const co=12,vendor=202455,ctx={allowed_company_ids:[co]},id=x=>x?.[0],verified=x=>{if(!x)throw Error("Datos de tránsito incompletos")};
 export async function readBillTransit(odoo,production=false){
  const scope=[["company_id","=",co]],vendorScope=[...scope,["partner_id","=",vendor]];
- const moves=await all(odoo,"account.move",[...vendorScope,["state","=","posted"],["move_type","in",["in_invoice","in_refund"]]],["id","name","invoice_origin","company_id","partner_id","move_type","state","currency_id","amount_total","reversed_entry_id"],50000,ctx);
- const orders=await all(odoo,"purchase.order",[...vendorScope,["state","in",["purchase","done"]]],["id","name","state","company_id","partner_id",...(production?["amount_total","currency_id"]:[])],50000,ctx);
+ const moves=await all(odoo,"account.move",[...vendorScope,["state","=","posted"],["move_type","in",["in_invoice","in_refund"]]],["id","name","invoice_origin","company_id","partner_id","move_type","state","currency_id","amount_total","reversed_entry_id","ref"],50000,ctx);
+ const orders=await all(odoo,"purchase.order",[...vendorScope,["state","in",["purchase","done"]]],["id","name","state","company_id","partner_id","amount_total","currency_id","partner_ref"],50000,ctx);
  const fetchLines=async(model,key,docs,domain,fields)=>{const a=[];for(let i=0;i<docs.length;i+=200)a.push(...await all(odoo,model,[[key,"in",docs.slice(i,i+200).map(d=>d.id)],...scope,...domain],fields,50000,ctx));return a};
  const goods=[["product_id.type","in",["product","consu"]]];
- const po=await fetchLines("purchase.order.line","order_id",orders,goods,["id","order_id","product_id","product_qty","qty_received","product_uom","company_id",...(production?["price_total","qty_invoiced"]:[])]);
+ const po=await fetchLines("purchase.order.line","order_id",orders,goods,["id","order_id","product_id","product_qty","qty_received","product_uom","company_id","price_total","qty_invoiced"]);
  const bills=await fetchLines("account.move.line","move_id",moves,[...goods,"|",["display_type","=","product"],["display_type","=",false]],["id","move_id","company_id","purchase_line_id","product_id","product_uom_id","quantity","price_total"]);
- return reconcileBillTransit({moves,orders,po,bills},production);
+ const data={moves,orders,po,bills},result=reconcileBillTransit(data,production);
+ let files=[];if(orders.some(o=>/BFCI/i.test(o.partner_ref||"")))try{files=await all(odoo,"ir.attachment",[["checksum","in",reviewed.map(p=>p.file)],["mimetype","=","application/pdf"]],["id","checksum","mimetype","res_model","res_id"],500,ctx);if(files.length){try{const links=await all(odoo,"mail.message",[["model","=","purchase.order"],["attachment_ids","in",files.map(f=>f.id)]],["id","res_id","attachment_ids"],500,ctx);files=files.map(f=>({...f,orderLinks:links.filter(x=>x.attachment_ids.includes(f.id)).map(x=>x.res_id)}))}catch{/* only direct document links are available */}}}catch{/* missing evidence must remain under review */}
+ return applyCommercialEvidence(data,result,files,production);
 }
 export function reconcileBillTransit({moves,orders,po,bills},production=false){
  const index=a=>{const m=new Map();for(const x of a){verified(Number.isSafeInteger(x.id)&&x.id>0&&!m.has(x.id)&&id(x.company_id)===co);m.set(x.id,x)}return m};
