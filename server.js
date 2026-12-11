@@ -2489,6 +2489,7 @@ app.post("/api/erp/purchases/sync-odoo", wrap(async (_req, res) => {
   try {
     const t0 = Date.now();
     const companyId = await getCopikonCompanyId();
+    if(_req.purchaseServiceSync && companyId!==12)return res.status(409).json({ok:false,error:"Compañía de Compras inesperada"});
     const { orders, lines } = await fetchOdooPurchases(companyId);
 
     // Agregar por producto: qtyPending total + lista de órdenes que lo traen
