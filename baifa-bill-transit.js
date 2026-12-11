@@ -1,7 +1,8 @@
 import {applyCommercialEvidence,reviewed} from "./baifa-commercial-evidence.js";
-import {all} from "./baifa-client-sync.js";
+import {all,byIds} from "./baifa-client-sync.js";
+import {inventoryDocumentQuantities} from "./inventory-document-quantities.js";
 const co=12,vendor=202455,ctx={allowed_company_ids:[co]},id=x=>x?.[0],verified=x=>{if(!x)throw Error("Datos de tránsito incompletos")};
-export async function readBillTransit(odoo,production=false){
+export async function readBillTransit(odoo,production=false,inventory=false){
  const scope=[["company_id","=",co]],vendorScope=[...scope,["partner_id","=",vendor]];
  const moves=await all(odoo,"account.move",[...vendorScope,["state","=","posted"],["move_type","in",["in_invoice","in_refund"]]],["id","name","invoice_origin","company_id","partner_id","move_type","state","currency_id","amount_total","reversed_entry_id","ref"],50000,ctx);
  const orders=await all(odoo,"purchase.order",[...vendorScope,["state","in",["purchase","done"]]],["id","name","state","company_id","partner_id","amount_total","currency_id","partner_ref"],50000,ctx);
@@ -14,6 +15,9 @@ export async function readBillTransit(odoo,production=false){
  const response=applyCommercialEvidence(data,result,files,production);
  const productByLine=new Map(po.map(l=>[l.id,id(l.product_id)]));for(const row of response.rows)for(const l of row.lines)l.productId=productByLine.get(l.id);
  if(production){const products=new Map();for(const l of po){const pid=id(l.product_id),label=l.product_id?.[1];if(!Number.isSafeInteger(pid)||!label)continue;const p=products.get(pid)||{id:pid,label,ratings:new Set()};for(const source of [label,l.name])for(const hit of String(source||"").matchAll(/(?:^|[^\d.,])(\d{1,3}(?:[.,\s]\d{3})+|\d+(?:[.,]\d+)?)\s*k\s*v\s*[.·]?\s*a\b/gi))p.ratings.add(hit[1].trim()+" kVA");products.set(pid,p)}response.productIndex=[...products.values()].map(p=>({...p,ratings:[...p.ratings]}))}
+ if(inventory){const transit=applyCommercialEvidence(data,reconcileBillTransit(data,false),files,false);for(const r of transit.rows)for(const l of r.lines)l.productId=productByLine.get(l.id);
+ const products=await byIds(odoo,"product.product",[...new Set(po.map(l=>id(l.product_id)))],["id","name","default_code","uom_id"],ctx);
+ return inventoryDocumentQuantities(response,transit,products)}
  return response;
 }
 export function reconcileBillTransit({moves,orders,po,bills},production=false){
