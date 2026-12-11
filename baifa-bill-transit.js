@@ -7,11 +7,14 @@ export async function readBillTransit(odoo,production=false){
  const orders=await all(odoo,"purchase.order",[...vendorScope,["state","in",["purchase","done"]]],["id","name","state","company_id","partner_id","amount_total","currency_id","partner_ref"],50000,ctx);
  const fetchLines=async(model,key,docs,domain,fields)=>{const a=[];for(let i=0;i<docs.length;i+=200)a.push(...await all(odoo,model,[[key,"in",docs.slice(i,i+200).map(d=>d.id)],...scope,...domain],fields,50000,ctx));return a};
  const goods=[["product_id.type","in",["product","consu"]]];
- const po=await fetchLines("purchase.order.line","order_id",orders,goods,["id","order_id","product_id","product_qty","qty_received","product_uom","company_id","price_total","qty_invoiced"]);
+ const po=await fetchLines("purchase.order.line","order_id",orders,goods,["id","order_id","product_id","product_qty","qty_received","product_uom","company_id","price_total","qty_invoiced",...(production?["name"]:[])]);
  const bills=await fetchLines("account.move.line","move_id",moves,[...goods,"|",["display_type","=","product"],["display_type","=",false]],["id","move_id","company_id","purchase_line_id","product_id","product_uom_id","quantity","price_total"]);
  const data={moves,orders,po,bills},result=reconcileBillTransit(data,production);
  let files=[];if(orders.some(o=>/BFCI/i.test(o.partner_ref||"")))try{files=await all(odoo,"ir.attachment",[["checksum","in",reviewed.map(p=>p.file)],["mimetype","=","application/pdf"]],["id","checksum","mimetype","res_model","res_id"],500,ctx);if(files.length){try{const links=await all(odoo,"mail.message",[["model","=","purchase.order"],["attachment_ids","in",files.map(f=>f.id)]],["id","res_id","attachment_ids"],500,ctx);files=files.map(f=>({...f,orderLinks:links.filter(x=>x.attachment_ids.includes(f.id)).map(x=>x.res_id)}))}catch{/* only direct document links are available */}}}catch{/* missing evidence must remain under review */}
- return applyCommercialEvidence(data,result,files,production);
+ const response=applyCommercialEvidence(data,result,files,production);
+ const productByLine=new Map(po.map(l=>[l.id,id(l.product_id)]));for(const row of response.rows)for(const l of row.lines)l.productId=productByLine.get(l.id);
+ if(production){const products=new Map();for(const l of po){const pid=id(l.product_id),label=l.product_id?.[1];if(!Number.isSafeInteger(pid)||!label)continue;const p=products.get(pid)||{id:pid,label,ratings:new Set()};for(const source of [label,l.name])for(const hit of String(source||"").matchAll(/(?:^|[^\d.,])(\d{1,3}(?:[.,\s]\d{3})+|\d+(?:[.,]\d+)?)\s*k\s*v\s*[.·]?\s*a\b/gi))p.ratings.add(hit[1].trim()+" kVA");products.set(pid,p)}response.productIndex=[...products.values()].map(p=>({...p,ratings:[...p.ratings]}))}
+ return response;
 }
 export function reconcileBillTransit({moves,orders,po,bills},production=false){
  const index=a=>{const m=new Map();for(const x of a){verified(Number.isSafeInteger(x.id)&&x.id>0&&!m.has(x.id)&&id(x.company_id)===co);m.set(x.id,x)}return m};
