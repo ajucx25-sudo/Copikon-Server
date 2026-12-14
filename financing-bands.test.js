@@ -11,7 +11,7 @@ for(const [power,initialPct,count,annualRate] of [[100,30,3,36],[375,40,4,24],[4
   const review=(p,rows=[{code,financeName:name}])=>assessFinancing(raw,p,[{id:1,code,name}],rows);
   assert.equal(review(plan).exception,false);
   for(const rate of [12,24,36].filter(n=>n!==annualRate))assert.throws(()=>review({...plan,annualRate:rate}));
-  const unknown=review(plan,[]);assert.throws(()=>requireApproval(unknown,null));
+  const unknown=review(plan,[{code,financeName:name},{code,financeName:name}]);assert.throws(()=>requireApproval(unknown,null));
   const schedule=financingSchedule(10000,plan);
   assert.equal(schedule.payments.length,count);
   assert.equal(schedule.payments[0].interest,Math.round((1000000-initialPct*10000)*annualRate/1200));

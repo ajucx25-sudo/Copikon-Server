@@ -20,11 +20,28 @@ export function quotedBand(items,products,rows){
   const models=[];
   for(const i of items){
     if(i.productId==null&&i.serviceItem===true&&standardServices.has(i.concepto))continue;
-    const local=products.find(p=>String(p.id)===String(i.productId));
-    const r=local&&rows.find(r=>r.code===(local.code||local.sku));
-    if(!r?.financeName||i.concepto!==`${r.financeName} (${r.code})`)return null;
-    if(!/^TRPE/i.test(r.code)&&!(/baifa/i.test(r.financeName)&&/generador|grupo electr[oó]geno|genset/i.test(r.financeName)))return null;
-    models.push({name:r.financeName});
+    const norm=v=>String(v??"").trim().replace(/\s+/g," ").replace(/\s+\)/g,")").toUpperCase();
+    if(i.productId==null)return null;
+    const found=products.filter(p=>String(p.id)===String(i.productId));
+    if(found.length!==1)return null;
+    const local=found[0],code=norm(local.code||local.sku);
+    if(!code||products.filter(p=>norm(p.code||p.sku)===code).length!==1)return null;
+    const matched=rows.filter(row=>norm(row.code)===code);
+    if(matched.length>1)return null;
+    const remote=norm(matched[0]?.financeName),name=norm(local.name);
+    const concept=norm(i.concepto);
+    const corresponds=t=>t&&concept===norm(t+" ("+code+")");
+    if(!corresponds(name)&&!corresponds(remote))return null;
+    const generator=t=>/generador|grupo electr[oó]geno|genset/i.test(t)&&!/^(?:REPUESTO|SERVICIO|FILTRO|ACCESORIO|MANTENIMIENTO)\b/i.test(t);
+    const baifa=generator(name)&&/\bBAIFA\b/i.test(name+" "+norm(local.brand));
+    const official=remote&&(/^TRPE/i.test(code)||(generator(remote)&&/\bBAIFA\b/i.test(remote+" "+norm(local.brand))));
+    if(!official&&!baifa)return null;
+    const localBand=kvaBand([{name}]),remoteBand=kvaBand([{name:remote}]);
+    if(remote&&/\d\s*kva\b/i.test(remote)&&!remoteBand)return null;
+    if(name&&/\d\s*kva\b/i.test(name)&&!localBand)return null;
+    if(remoteBand&&localBand&&localBand.pct!==remoteBand.pct)return null;
+    if(!remoteBand&&!baifa)return null;
+    models.push({name:remoteBand?remote:name});
   }
   return kvaBand(models);
 }
