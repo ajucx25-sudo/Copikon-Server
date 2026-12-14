@@ -4,7 +4,7 @@ import {kvaBand} from "./financing-policy.js";
 import {assessFinancing,requireApproval} from "./financing-authorization.js";
 import {financingSchedule,validateQuote} from "./baifa-sales-rules.js";
 import {createPackagePdf} from "./baifa-sales-documents.js";
-for(const [power,initialPct,count,annualRate] of [[100,50,3,36],[375,40,4,24],[435,30,5,12]]){
+for(const [power,initialPct,count,annualRate] of [[100,50,3,36],[132,40,4,24],[375,40,4,24],[435,30,5,12]]){
  test("Plan de "+power+" kVA",async()=>{
   const code="TRPE-TEST",name="Generador BAIFA "+power+" kVA",items=[{productId:1,concepto:name+" ("+code+")",qty:1,precio:10000}];
   const raw={items,total:10000,companyName:"Ejemplo",applyTax:false},plan={mode:"financiado",method:"amortizacion_mensual",frequency:"mensual",initialPct,initial:initialPct*100,annualRate,count,selectedBand:String(initialPct),firstDate:"2027-01-31"};
@@ -21,7 +21,16 @@ for(const [power,initialPct,count,annualRate] of [[100,50,3,36],[375,40,4,24],[4
   if(process.env.CHECK_PLAN_PDF){
    const {execFileSync}=await import("node:child_process");
    const pdf=await createPackagePdf(validateQuote(raw),plan,[],"EJEMPLO","2026-12-14");
-   const text=execFileSync("pdftotext",["-","-"],{input:Buffer.from(pdf)}).toString();
+   const text=execFileSync("pdftotext",["-layout","-","-"],{input:Buffer.from(pdf)}).toString();
+   const row=text.split("\n").find(line=>/^\s*Inicial\s/.test(line));
+   assert.equal(row?.match(/[\d.]+%/)?.[0],initialPct+"%");
+   const printed=text.split("\n").filter(line=>/^\s*(Inicial\s|Cuota \d+\s)/.test(line));
+   assert.equal(printed.reduce((sum,line)=>sum+Math.round(parseFloat(line.match(/[\d.]+%/)[0])*100),0),10000);
+   assert.ok(text.includes("Inicial: "+initialPct+"% del precio de venta"));
+   if(power===132){
+     assert.ok(!text.includes("38.8%"));
+     assert.match(text,/Total a pagar\s+\$10,000\.00\s+\$302\.98\s+\$10,302\.98\s+100%/);
+   }
    assert.ok(text.includes(annualRate+"% ("+annualRate/12+"% mensual"));
    assert.equal((text.match(/Cuota \d+/g)||[]).length,count);
    console.log(power,schedule.installment,schedule.interest,schedule.payable);

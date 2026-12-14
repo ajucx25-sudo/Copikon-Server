@@ -293,13 +293,23 @@ export async function createPackagePdf(quote, plan, briefs, number, now, meta = 
   y -= 22; center("ESTRUCTURA DE PAGOS", L, R, y, 10, bold); y -= 10;
   const amort = schedule.method === "amortizacion_mensual";
   const P = amort
-    ? [["CRONOGRAMA", L + 6, "l"], ["FECHA", 150, "l"], ["CAPITAL", 278, "r"], ["INTERÉS", 350, "r"], ["MONTO", 432, "r"], ["%", 470, "r"], ["SALDO", R - 6, "r"]]
+    ? [["CRONOGRAMA", L + 6, "l"], ["FECHA", 150, "l"], ["CAPITAL", 278, "r"], ["INTERÉS", 350, "r"], ["MONTO", 432, "r"], ["% CAP.", 470, "r"], ["SALDO", R - 6, "r"]]
     : [["CRONOGRAMA", L + 6, "l"], ["FECHA", 170, "l"], ["MONTO", 330, "r"], ["%", 390, "r"], ["OBSERVACIONES", 410, "l"]];
   const phead = () => {
     page.drawRectangle({ x: L, y: y - 17, width: R - L, height: 17, color: ink });
     P.forEach(([k, x, a]) => (a === "r" ? right : text)(k, x, y - 12, 7.5, bold, rgb(1, 1, 1))); y -= 17;
   };
-  const pct = c => `${(c * 100 / schedule.payable).toFixed(c * 100 % schedule.payable ? 1 : 0)}%`;
+  const pct = c => `${Number((c * 100 / quote.total).toFixed(2))}%`;
+  const initialShare = amort && plan.initialPct != null
+    ? Number(plan.initialPct) + "%" : pct(schedule.initial);
+  // Difference of rounded cumulative shares keeps the printed column at 100%.
+  let previousBps = Math.round(parseFloat(initialShare) * 100);
+  const capitalShare = balance => {
+    const cumulative = Math.round((quote.total - balance) * 10000 / quote.total);
+    const share = (cumulative - previousBps) / 100;
+    previousBps = cumulative;
+    return share + "%";
+  };
   const prow = (cells, strong = false, shade = false) => {
     if (y - 16 < BOTTOM) { newPage(PT, "continuación"); phead(); }
     if (shade) page.drawRectangle({ x: L, y: y - 16, width: R - L, height: 16, color: light });
@@ -311,17 +321,17 @@ export async function createPackagePdf(quote, plan, briefs, number, now, meta = 
   prow(totalRow, true, true);
   if (plan.mode === "contado") prow(["Pago único", dateText, usd(schedule.payable), "100%", "Contado, contra orden de compra"]);
   else {
-    if (schedule.initial > 0) prow(amort ? ["Inicial", dateText, "", "", usd(schedule.initial), pct(schedule.initial), usd(schedule.principal)]
-      : ["Inicial", dateText, usd(schedule.initial), pct(schedule.initial), "Reserva del equipo"], true);
+    if (schedule.initial > 0) prow(amort ? ["Inicial", dateText, usd(schedule.initial), "", usd(schedule.initial), initialShare, usd(schedule.principal)]
+      : ["Inicial", dateText, usd(schedule.initial), initialShare, "Reserva del equipo"], true);
     schedule.payments.forEach(p => prow(amort
-      ? [`Cuota ${p.number}`, ve(p.date), usd(p.capital), usd(p.interest), usd(p.amount), pct(p.amount), usd(p.balance)]
-      : [`Cuota ${p.number}`, ve(p.date), usd(p.amount), pct(p.amount), ""]));
-    prow(amort ? ["Total a pagar", "", usd(schedule.principal), usd(schedule.interest), usd(schedule.payable), "100%", ""]
+      ? [`Cuota ${p.number}`, ve(p.date), usd(p.capital), usd(p.interest), usd(p.amount), capitalShare(p.balance), usd(p.balance)]
+      : [`Cuota ${p.number}`, ve(p.date), usd(p.amount), schedule.surcharge ? "" : pct(p.amount), ""]));
+    prow(amort ? ["Total a pagar", "", usd(quote.total), usd(schedule.interest), usd(schedule.payable), "100%", ""]
       : ["Total a pagar", "", usd(schedule.payable), "100%", schedule.surcharge ? `Incluye recargo ${usd(schedule.surcharge)}` : ""], true, true);
   }
   const obs = plan.mode === "contado" ? ["Pago completo de la proforma; no aplica financiamiento."]
     : amort ? [
-      ...(plan.initialPct!=null?[`Inicial: ${Number(plan.initialPct)}% del total de la proforma (${usd(schedule.initial)}).`]:[]),
+      `Inicial: ${initialShare} del precio de venta (${usd(schedule.initial)}). % CAP. indica la parte del precio cubierta por cada pago, sin intereses.`,
       `Las cuotas serán ejecutadas a través de pagos mensuales (${schedule.payments.length} meses). Cuota mensual: ${usd(schedule.installment)}.`,
       `Tasa nominal anual fija ${schedule.annualRate}% (${schedule.monthlyRate}% mensual sobre saldo pendiente). La inicial no genera intereses.`,
       `Fórmula: cuota = capital x i / (1 - (1 + i)^(-n)); i = ${schedule.monthlyRate}% mensual. La última cuota liquida el saldo exacto (ajuste de centavos).`,
