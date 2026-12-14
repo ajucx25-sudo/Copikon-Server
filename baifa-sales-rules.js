@@ -15,10 +15,10 @@ export function financingSchedule(total, plan) {
   if (plan.mode === "contado") return { initial: amount, principal: 0, surcharge: 0, payable: amount, payments: [] };
   const amortized = plan.method === "amortizacion_mensual";
   if (plan.method != null && !["amortizacion_mensual", "recargo_fijo"].includes(plan.method)) fail("Método de financiamiento inválido.");
-  if (amortized && (Number(plan.annualRate) !== 24 || plan.frequency !== "mensual"))
-    fail("Este plan requiere tasa nominal anual de 24% y cuotas mensuales.");
+  if (amortized && (![36,24,12].includes(Number(plan.annualRate)) || plan.frequency !== "mensual"))
+    fail("Selecciona una banda de potencia para calcular las cuotas mensuales.");
   if (amortized && plan.surcharge != null && plan.surcharge !== "" && Number(plan.surcharge) !== 0)
-    fail("El plan al 24% no admite un recargo fijo adicional.");
+    fail("El plan por potencia no admite un recargo fijo adicional.");
   const initial = money(plan.initial, "Inicial");
   const surcharge = amortized ? 0 : money(plan.surcharge, "Recargo fijo acordado");
   const count = Number(plan.count);
@@ -39,8 +39,7 @@ export function financingSchedule(total, plan) {
     return due.toISOString().slice(0, 10);
   };
   if (amortized) {
-    // All balances are integer cents. Nominal annual 24% / 12 = 2% per month.
-    const rate = 0.02;
+    const annualRate=Number(plan.annualRate),rate=annualRate/1200;
     const installment = Math.round(principal * rate / (1 - Math.pow(1 + rate, -count)));
     let balance = principal;
     const payments = Array.from({ length: count }, (_, i) => {
@@ -52,7 +51,7 @@ export function financingSchedule(total, plan) {
       return { number: i + 1, date: dueDate(i), amount: capital + interest, capital, interest, balance };
     });
     const interest = payments.reduce((sum, p) => sum + p.interest, 0);
-    return { method: plan.method, annualRate: 24, monthlyRate: 2, initial, principal, surcharge: 0,
+    return { method: plan.method, annualRate, monthlyRate:annualRate/12, initial, principal, surcharge: 0,
       interest, installment, payable: amount + interest, payments };
   }
   const debt = principal + surcharge;

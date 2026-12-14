@@ -129,9 +129,9 @@ test("authenticated API stores immutable documents and excludes private payload 
     assert.equal((await request("/packages", { quote: rawQuote, plan, briefIds: "x" })).status, 400);
     assert.equal((await request("/packages", { quote: rawQuote, plan, briefIds: [brief.id, second.id] })).status, 400);
     assert.equal((await request("/packages",{quote:rawQuote,plan:{...plan,annualRate:{ignored:"legacy"}},briefIds:[brief.id]})).status,400);
-    const packed = await request("/packages", { quote: rawQuote, plan: {...plan,initialPct:30,initial:696,method:"amortizacion_mensual",annualRate:24,surcharge:0}, briefIds: [brief.id] }); assert.equal(packed.status, 201);
+    const packed = await request("/packages", { quote: rawQuote, plan: {...plan,initialPct:30,initial:696,method:"amortizacion_mensual",annualRate:36,surcharge:0}, briefIds: [brief.id] }); assert.equal(packed.status, 201);
     const record = await packed.json(); assert.equal(record.quote, undefined);
-    assert.equal(store.get(`baifa.sales.package:${record.id}`).plan.annualRate,24);
+    assert.equal(store.get(`baifa.sales.package:${record.id}`).plan.annualRate,36);
     const archive = await (await request("/packages")).json(); assert.equal(archive.length, 1); assert.equal(archive[0].plan, undefined);
     const one = Buffer.from(await (await request(`/packages/${record.id}/download`)).arrayBuffer());
     const two = Buffer.from(await (await request(`/packages/${record.id}/download`)).arrayBuffer());
@@ -141,14 +141,14 @@ test("authenticated API stores immutable documents and excludes private payload 
     const noBrief = await request("/packages", { quote: rawQuote, plan:{mode:"contado"}, briefIds: [] }); assert.equal(noBrief.status, 201);
     const noBriefPdf = Buffer.from(await (await request(`/packages/${(await noBrief.json()).id}/download`)).arrayBuffer());
     assert.equal((await PDFDocument.load(noBriefPdf)).getPageCount(), 2);
-    const annualPlan = {...plan,method:"amortizacion_mensual",annualRate:24,surcharge:"",count:3,initialPct:30,initial:696};
+    const annualPlan = {...plan,method:"amortizacion_mensual",annualRate:36,surcharge:"",count:3,initialPct:30,initial:696};
     assert.equal((await request("/packages", {quote:rawQuote,plan:{...annualPlan,annualRate:12},briefIds:[brief.id]})).status,400);
     const financed=await request("/packages", {quote:rawQuote,plan:annualPlan,briefIds:[brief.id]});
     assert.equal(financed.status,201);
     const financedMeta=await financed.json();
     const stored=store.get(`baifa.sales.package:${financedMeta.id}`);
     assert.equal(stored.plan.method,"amortizacion_mensual");
-    assert.equal(stored.plan.annualRate,24);
+    assert.equal(stored.plan.annualRate,36);
     assert.equal(stored.plan.surcharge,0);
     const persistedSchedule=financingSchedule(stored.total,stored.plan);
     assert.equal(persistedSchedule.payments.at(-1).balance,0);

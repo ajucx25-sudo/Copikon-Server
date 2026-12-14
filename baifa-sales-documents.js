@@ -323,8 +323,8 @@ export async function createPackagePdf(quote, plan, briefs, number, now, meta = 
     : amort ? [
       ...(plan.initialPct!=null?[`Inicial: ${Number(plan.initialPct)}% del total de la proforma (${usd(schedule.initial)}).`]:[]),
       `Las cuotas serán ejecutadas a través de pagos mensuales (${schedule.payments.length} meses). Cuota mensual: ${usd(schedule.installment)}.`,
-      "Tasa nominal anual fija 24% (2% mensual sobre saldo pendiente). La inicial no genera intereses.",
-      "Fórmula: cuota = capital x 0,02 / (1 - 1,02^(-n)); interés del mes = saldo x 2%. La última cuota liquida el saldo exacto (ajuste de centavos).",
+      `Tasa nominal anual fija ${schedule.annualRate}% (${schedule.monthlyRate}% mensual sobre saldo pendiente). La inicial no genera intereses.`,
+      `Fórmula: cuota = capital x i / (1 - (1 + i)^(-n)); i = ${schedule.monthlyRate}% mensual. La última cuota liquida el saldo exacto (ajuste de centavos).`,
       "Propuesta sujeta a evaluación y aprobación comercial. Este documento no constituye aprobación de crédito."]
     : ["Saldo = total - inicial; cuotas = (saldo + recargo fijo) / número de cuotas. El ajuste de centavos se aplica a la última cuota.",
       `Periodicidad: ${clean(plan.frequency)}. Condiciones sujetas a revisión y aprobación comercial.`];

@@ -30,7 +30,7 @@ test("one month, zero initial, term boundaries and rounding invariants", () => {
   }
 });
 test("tampered rate, fee, method, invalid dates, amounts and terms fail closed", () => {
-  for(const patch of [{annualRate:12},{annualRate:""},{annualRate:null},{annualRate:Infinity},
+  for(const patch of [{annualRate:13},{annualRate:""},{annualRate:null},{annualRate:Infinity},
     {surcharge:50},{surcharge:"invalid"},{method:"flat24"},{frequency:"semanal"},
     {initial:""},{initial:-1},{initial:10000},{count:0},{count:61},{count:1.5},{firstDate:"2028-02-30"}])
     assert.throws(()=>financingSchedule(10000,{...plan,...patch}));

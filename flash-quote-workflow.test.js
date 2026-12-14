@@ -58,7 +58,7 @@ test("quote lifecycle: permissions, draft revisions, definitive save, rollback a
     assert.equal((await req("PATCH",id,{...change,version:3})).s,409);
     assert.equal((await req("DELETE",id+"?version=3")).s,409);
     const financed={...saved,status:"borrador",items:JSON.stringify([{productId:77,concepto:"Generador 77 kVA (TRPE-QA)",precio:100,qty:1}]),requestId:randomUUID()};
-    const plan={mode:"financiado",method:"amortizacion_mensual",annualRate:24,frequency:"mensual",firstDate:"2027-01-15",initialPct:25,initial:25,count:6,customTerms:"yes"};
+    const plan={mode:"financiado",method:"amortizacion_mensual",annualRate:36,frequency:"mensual",firstDate:"2027-01-15",initialPct:25,initial:25,count:6,customTerms:"yes"};
     const ft=(p)=>JSON.stringify({plan:p,choices:{}});
     const fr=await req("POST","",{...financed,quoteTerms:ft(plan)});assert.equal(fr.s,200);
     const fid="/"+fr.v.id, approval={key:fr.v.financeRequest.key,version:1};
