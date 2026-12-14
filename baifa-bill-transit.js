@@ -17,7 +17,7 @@ export async function readBillTransit(odoo,production=false,inventory=false){
  if(production){const products=new Map();for(const l of po){const pid=id(l.product_id),label=l.product_id?.[1];if(!Number.isSafeInteger(pid)||!label)continue;const p=products.get(pid)||{id:pid,label,ratings:new Set()};for(const source of [label,l.name])for(const hit of String(source||"").matchAll(/(?:^|[^\d.,])(\d{1,3}(?:[.,\s]\d{3})+|\d+(?:[.,]\d+)?)\s*k\s*v\s*[.·]?\s*a\b/gi))p.ratings.add(hit[1].trim()+" kVA");products.set(pid,p)}response.productIndex=[...products.values()].map(p=>({...p,ratings:[...p.ratings]}))}
  if(inventory){const transit=applyCommercialEvidence(data,reconcileBillTransit(data,false),files,false);for(const r of transit.rows)for(const l of r.lines)l.productId=productByLine.get(l.id);
  const products=await byIds(odoo,"product.product",[...new Set(po.map(l=>id(l.product_id)))],["id","name","default_code","uom_id"],ctx);
- return inventoryDocumentQuantities(response,transit,products)}
+ return inventoryDocumentQuantities(response,transit,products,po)}
  return response;
 }
 export function reconcileBillTransit({moves,orders,po,bills},production=false){
