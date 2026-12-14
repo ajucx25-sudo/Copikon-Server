@@ -22,7 +22,7 @@ export function dossierRights(u,depts){
 export function technicianStatus(p,files,declaration,certs,now=Date.now()){
   const missing=[];
   if(!(p.active===true||Number(p.active)===1))missing.push("Técnico inactivo");
-  for(const k of ["cedula","rif","trabajos"])if(!files.has(k))missing.push(kinds[k]);
+  for(const k of ["cedula","rif"])if(!files.has(k))missing.push(kinds[k]);
   if(declaration==null)missing.push("Indicar si aplica el CIV");else if(declaration&&!files.has("civ"))missing.push("CIV");
   const last=certs.filter(c=>String(c.providerId)===String(p.id)).sort((a,b)=>(Date.parse(b.evaluatedAt)||0)-(Date.parse(a.evaluatedAt)||0)||Number(b.id)-Number(a.id))[0];
   if(!last)missing.push("Certificado técnico no emitido");
