@@ -240,7 +240,7 @@ export async function createPackagePdf(quote, plan, briefs, number, now, meta = 
     bullets(conditions, TT, L, 340);
   }
   y = Math.min(y, ty) - 4;
-  if (quote.complements?.length) { sectionTitle("COMPLEMENTOS", TT, "continuación"); bullets(quote.complements, TT); }
+  if (quote.complements?.length) { sectionTitle("COMPLEMENTOS INCLUIDOS", TT, "continuación"); bullets(quote.complements, TT); }
   if (quote.notes) {
     sectionTitle("OBSERVACIONES", TT, "continuación");
     wrap(quote.notes, font, 8.5, R - L).forEach(row => { ensure(13, TT, "continuación"); y -= 12.5; text(row, L, y, 8.5); });
