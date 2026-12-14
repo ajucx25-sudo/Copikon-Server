@@ -385,7 +385,12 @@ export function registerSalesDocumentRoutes(app, { sessions, pool, readCol, read
     catch (e) { res.status(e.status || 500).json({ message: e.status ? e.message : "No se pudo procesar el documento. Intenta nuevamente." }); }
   };
   // Sales needs inventory membership, not the inventory module's PO/invoice detail.
-  const readFinanceRows=async req=>{
+  // Only reuse the same seller's recent, complete inventory metadata for finalizing
+  // a quote. No balances, approvals or client-entered inventory are cached.
+  const recentModels=new Map();
+  const readFinanceRows=async (req,closing=false)=>{
+    const entry=closing&&recentModels.get(String(req.salesUser.id));
+    if(entry&&Date.now()>=entry.at&&Date.now()-entry.at<45000)return entry.rows;
     try{return await (req.financeRowsPromise??=Promise.resolve().then(()=>readInventory()).then(financeRows));}
     catch{throw error("No se pudo verificar el inventario de Odoo para el financiamiento.",503);}
   };
@@ -393,6 +398,8 @@ export function registerSalesDocumentRoutes(app, { sessions, pool, readCol, read
   // Same live reader as Inventario; no writes, brand inference or catalog fallback.
   router.get("/quote-inventory", handle(async (req, res) => {
     if (Object.keys(req.query).length) throw error("Parámetros no permitidos.");
+    const owner=String(req.salesUser.id);
+    recentModels.delete(owner);
     try {
       const snapshot = await readInventory();
       if (snapshot?.ok !== true || snapshot.schemaVersion !== 1 || snapshot.complete !== true || snapshot.source !== "odoo-po-invoices" ||
@@ -406,6 +413,12 @@ export function registerSalesDocumentRoutes(app, { sessions, pool, readCol, read
         codes.add(row.code);
         return { code: row.code, available: row.available, pending: row.pending,...(financeName(row)?{financeName:financeName(row)}:{}) };
       }).filter(row => row.available > 0 || row.pending > 0);
+      const at=Date.parse(snapshot.observedAt);
+      if(req.salesUser.id!=null&&at<=Date.now()&&Date.now()-at<45000){
+        for(const [id,entry] of recentModels)if(Date.now()-entry.at>=45000)recentModels.delete(id);
+        if(recentModels.size>=32)recentModels.delete(recentModels.keys().next().value);
+        recentModels.set(owner,{at,rows:financeRows(snapshot)});
+      }
       res.json({ ok: true, schemaVersion: 1, source: "generators-inventory", complete: true,
         observedAt: snapshot.observedAt, rows });
     } catch {

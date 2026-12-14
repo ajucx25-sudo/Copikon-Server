@@ -1,4 +1,5 @@
 import { isAdministrator } from "./secure-access.js";
+import { visibleLead } from "./lead-access.js";
 import {quoteIdentity} from "./baifa-sales-rules.js";
 import {isDeepStrictEqual} from "node:util";
 import {assessFinancing,requireApproval} from "./financing-authorization.js";
@@ -120,31 +121,38 @@ export function registerFlashWorkflow(router,{pool,handle,readCol,readFinanceRow
       updatedAt:now,version:(row.snapshot.version||0)+1};
     const plan=data.quoteTerms?JSON.parse(data.quoteTerms).plan:null;
     if(plan?.mode==="financiado"){
-      const products=await readCol("erpProducts");
       let review;
-      try{review=assessFinancing(data,plan,products,await readFinanceRows(req));}catch(e){if(data.status==="guardada"||issuing||![400,503].includes(e.status))throw e;}
+      try{
+        const [products,rows]=await Promise.all([readCol("erpProducts"),readFinanceRows(req,data.status==="guardada"&&!issuing&&!row.snapshot.financeApproval)]);
+        review=assessFinancing(data,plan,products,rows);
+      }catch(e){if(data.status==="guardada"||issuing||![400,503].includes(e.status))throw e;}
       if(review?.exception){
         saved.financeRequest=review;
         if(row.snapshot.financeApproval?.key===review.key)saved.financeApproval=row.snapshot.financeApproval;
       }
       if(data.status==="guardada"||issuing)requireApproval(review,saved.financeApproval);
     }
+    let pipelineLead;
     if(data.status==="guardada"){
       await db.query("SELECT pg_advisory_xact_lock($1)",[LEAD_LOCK]);
-      const prior=(await db.query("SELECT value FROM kv WHERE key='erpLeads' FOR UPDATE")).rows[0];
-      const leads=prior?prior.value:[];
-      if(!Array.isArray(leads))fail("No se pudo verificar el pipeline.",503);
-      const id=leads.reduce((m,l)=>Math.max(m,Number(l.id)||0),0)+1;
+      const prior=(await db.query(`SELECT jsonb_typeof(value) AS kind,
+        CASE WHEN jsonb_typeof(value)='array' THEN
+          (SELECT max((item->>'id')::numeric) FROM jsonb_array_elements(value) item WHERE item->>'id' ~ '^[0-9]+$')
+        END AS highest FROM kv WHERE key='erpLeads' FOR UPDATE`)).rows[0];
+      if(prior&&prior.kind!=="array")fail("No se pudo verificar el pipeline.",503);
+      const id=Number(prior?.highest||0)+1;
+      if(!Number.isSafeInteger(id))fail("Identificador de pipeline inválido.",503);
       const lead={id,number:`LEAD-${number}`,flashQuoteId:row.id,stage:"cotizacion",source:"directo",priority:"media",
         assigneeId:saved.createdBy,companyName:data.companyName||data.contactName,contactName:data.contactName,
         contactEmail:data.contactEmail,contactPhone:data.contactPhone,classification:({industria_comercio:"industria",institucional:"industria"})[data.classification]||data.classification,
         quoteNumber:number,quoteStatus:"enviada",quoteItems:data.items,quoteSubtotal:data.subtotal,quoteTax:data.tax,quoteTotal:data.total,
         quoteNotes:data.notes,quoteTerms:data.quoteTerms,quoteDate:now.slice(0,10),quoteValidUntil:data.validUntil,createdAt:now,updatedAt:now};
-      await db.query("INSERT INTO kv(key,value,updated_at) VALUES('erpLeads',$1::jsonb,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",[JSON.stringify([...leads,lead]),Date.now()]);
+      await db.query("INSERT INTO kv(key,value,updated_at) VALUES('erpLeads',$1::jsonb,$2) ON CONFLICT(key) DO UPDATE SET value=kv.value || excluded.value,updated_at=excluded.updated_at",[JSON.stringify([lead]),Date.now()]);
       saved.convertedToLeadId=id;
+      if(visibleLead(user,lead))pipelineLead=lead;
     }
     await db.query("UPDATE sales_flash_quotes SET snapshot=$2 WHERE id=$1",[row.id,JSON.stringify(saved)]);
-    return {...saved,id:row.id};
+    return {...saved,id:row.id,...(pipelineLead?{pipelineLead}:{})};
   }
   async function owned(req,db){
     if(!/^[1-9]\d{0,8}$/.test(req.params.id))fail("Cotización no encontrada.",404);

@@ -25,7 +25,8 @@ test("quote lifecycle: permissions, draft revisions, definitive save, rollback a
     await pool.query(workflowSchema);
     await pool.query("CREATE TABLE kv(key text primary key,value jsonb not null,updated_at bigint not null)");
     const app=express();
-    registerSalesDocumentRoutes(app,{pool,readInventory:async()=>({ok:true,complete:true,source:"odoo-po-invoices",schemaVersion:1,observedAt:new Date().toISOString(),rows:[{name:"Generador 77 kVA",code:"TRPE-QA",productIds:[77],available:1}]}),readCol:async()=>[{id:77,code:"TRPE-QA",name:"Generador 77 kVA"}],sessions:{authenticate:async req=>{
+    let reads=0;
+    registerSalesDocumentRoutes(app,{pool,readInventory:async()=>{reads++;return ({ok:true,complete:true,source:"odoo-po-invoices",schemaVersion:1,observedAt:new Date().toISOString(),rows:[{name:"Generador 77 kVA",code:"TRPE-QA",productIds:[77],available:1,pending:0}]})},readCol:async()=>[{id:77,code:"TRPE-QA",name:"Generador 77 kVA"}],sessions:{authenticate:async req=>{
       const k=req.headers["x-test-user"];return k?{id:k,level:k==="admin"?"ceo":"vendedor",moduleAccess:k==="otro"?"[]":'["generators-ventas"]'}:null;
     }}});
     server=await new Promise(resolve=>{const s=app.listen(0,"127.0.0.1",()=>resolve(s));});
@@ -78,9 +79,19 @@ test("quote lifecycle: permissions, draft revisions, definitive save, rollback a
     const b=(await req("POST","",{...draft,requestId:randomUUID()})).v;
     assert.equal((await req("DELETE",`/${b.id}?version=1`)).s,200);assert.equal(await count(),2);
     const direct={...saved,requestId:randomUUID()};
-    const both=await Promise.all([req("POST","",direct),req("POST","",direct)]);assert.equal(both[0].v.id,both[1].v.id);assert.equal(await count(),3);
-    await pool.query("ALTER TABLE kv ADD CHECK(key <> 'erpLeads' OR jsonb_array_length(value)<=3) NOT VALID");
+    const warm=await fetch(url.replace(/quotes$/,"quote-inventory"),{headers:{"x-test-user":"7"}});
+    assert.equal(warm.status,200);
+    const before=reads;
+    const standard={...financed,status:"guardada",quoteTerms:ft({...plan,initialPct:50,initial:50,count:3}),requestId:randomUUID()};
+    const standardResult=await req("POST","",standard);
+    assert.equal(standardResult.s,200);assert.equal(reads,before);
+    assert.equal(standardResult.v.pipelineLead.id,standardResult.v.convertedToLeadId);
+    assert.equal(standardResult.v.pipelineLead.flashQuoteId,standardResult.v.id);
+    assert.equal((await req("POST","",{...standard,requestId:randomUUID()},"8")).s,200);
+    assert.equal(reads,before+1);
+    const both=await Promise.all([req("POST","",direct),req("POST","",direct)]);assert.equal(both[0].v.id,both[1].v.id);assert.equal(await count(),5);
+    await pool.query("ALTER TABLE kv ADD CHECK(key <> 'erpLeads' OR jsonb_array_length(value)<=5) NOT VALID");
     assert.equal((await req("POST","",{...direct,requestId:randomUUID()})).s,500);
-    assert.equal((await req("GET")).v.length,3);assert.equal(await count(),3);
+    assert.equal((await req("GET")).v.length,4);assert.equal(await count(),5);
   }finally{if(server)await new Promise(r=>server.close(r));await pool.end();await admin.query(`DROP SCHEMA ${schema} CASCADE`);await admin.end();}
 });
