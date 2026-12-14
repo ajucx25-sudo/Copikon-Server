@@ -4,7 +4,7 @@ import {kvaBand} from "./financing-policy.js";
 import {assessFinancing,requireApproval} from "./financing-authorization.js";
 import {financingSchedule,validateQuote} from "./baifa-sales-rules.js";
 import {createPackagePdf} from "./baifa-sales-documents.js";
-for(const [power,initialPct,count,annualRate] of [[100,30,3,36],[375,40,4,24],[435,50,5,12]]){
+for(const [power,initialPct,count,annualRate] of [[100,50,3,36],[375,40,4,24],[435,30,5,12]]){
  test("Plan de "+power+" kVA",async()=>{
   const code="TRPE-TEST",name="Generador BAIFA "+power+" kVA",items=[{productId:1,concepto:name+" ("+code+")",qty:1,precio:10000}];
   const raw={items,total:10000,companyName:"Ejemplo",applyTax:false},plan={mode:"financiado",method:"amortizacion_mensual",frequency:"mensual",initialPct,initial:initialPct*100,annualRate,count,selectedBand:String(initialPct),firstDate:"2027-01-31"};

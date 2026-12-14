@@ -9,11 +9,12 @@ export function kvaBand(products) {
     const values=standby?[1250]:/^\d+(?:[.,]\d+)?$/.test(text)?[Number(text.replace(",","."))]:
       ratings.map(m=>Number(m[1].replace(",",".")));
     if(new Set(values).size!==1||/[\d]\s*[-/]\s*\d+\s*kva/i.test(text))return 0;
-    const n=values[0];return n>=20&&n<=100?30:n>=125&&n<=375?40:n>=435?50:0;
+    const n=values[0];return n>=20&&n<=100?50:n>=125&&n<=375?40:n>=435?30:0;
   });
-  return bands[0]&&bands.every(b=>b===bands[0])?{pct:bands[0],count:bands[0]/10,annualRate:rateForBand(bands[0])}:null;
+  return bands[0]&&bands.every(b=>b===bands[0])?{pct:bands[0],count:countForBand(bands[0]),annualRate:rateForBand(bands[0])}:null;
 }
-export function rateForBand(pct){return ({30:36,40:24,50:12})[Number(pct)]??null;}
+export function countForBand(pct){return ({50:3,40:4,30:5})[Number(pct)]??null;}
+export function rateForBand(pct){return ({50:36,40:24,30:12})[Number(pct)]??null;}
 export function downCents(totalCents,pct){return Math.round(totalCents*Math.round(Number(pct)*100)/10000);}
 const standardServices=new Set(["Instalación eléctrica","Base de concreto","Tanque diésel","Transporte","Izaje"]);
 export function quotedBand(items,products,rows){
