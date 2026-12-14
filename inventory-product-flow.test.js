@@ -1,4 +1,12 @@
 import test from "node:test";import assert from "node:assert/strict";import {readProductFlow} from "./inventory-product-flow.js";
+test("Recepción total conserva evidencia aunque no quede saldo, solo para Compras",async()=>{
+ const d=deps(),read=d.odoo.searchRead;
+ d.odoo.searchRead=async(m,...args)=>(await read(m,...args)).map(x=>m==="purchase.order.line"?{...x,qty_received:10}:x);
+ const r=await readProductFlow({...d,includeBillTotals:true});
+ assert.deepEqual(r.receipts,[{id:3,orderId:9,order:"PED-EJ",productId:1,unit:"Unidades",ordered:10,received:10}]);
+ assert.deepEqual([r.rows[0].production,r.rows[0].transit,r.rows[0].lines.length],[0,0,0]);
+ assert.equal((await readProductFlow(d)).receipts,undefined);
+});
 test("Solo Compras interna y administración autorizada reciben el total de cabecera publicado; no se calcula con las líneas",async()=>{const {mayReadPurchaseTotals}=await import("./inventory-product-flow.js");assert.equal(mayReadPurchaseTotals({moduleAccess:["generators-compras"]}),true);assert.equal(mayReadPurchaseTotals({moduleAccess:["generators-inventario"]}),false);assert.equal(mayReadPurchaseTotals({isExternal:true,moduleAccess:["generators-compras"]}),false);const d=deps(),orig=d.odoo.searchRead;d.odoo.searchRead=async(m,...args)=>(await orig(m,...args)).map(x=>m==="account.move"?{...x,amount_total:98765.43,currency_id:[2,"USD"]}:x);const read=async includeBillTotals=>(await readProductFlow({...d,includeBillTotals})).rows[0].lines[0];assert.equal((await read(false)).invoiceTotals,undefined);assert.deepEqual((await read(true)).invoiceTotals,[{id:8,number:"FAC-EJ",total:98765.43,currency:"USD"}])});
 const deps=(linked=true)=>({readInventory:async()=>({complete:true,operatingCompanyId:12,rows:[{code:"G77"}]}),readCol:async()=>[],odoo:{searchRead:async(model,domain,fields,opts)=>{assert.deepEqual(opts.context.allowed_company_ids,[12]);
  if(model==="res.partner")return [{id:202455}];
