@@ -39,6 +39,7 @@ import {registerServiceExecution,executionPath,executionSchema,protectOrderParts
 import { registerBaifaClientSync, isBaifaSyncPath } from "./baifa-client-sync.js";
 import { registerMonthlyClose } from "./baifa-monthly-close.js";
 import {registerCommissionLedger} from "./sales-commission-route.js";
+import {registerVisitMaps} from "./lead-visit-maps.js";
 import { registerInventory, isInventoryPath } from "./generators-inventory.js";
 import { registerInventory as registerBaifaInventory, createInventoryReader } from "./baifa-inventory.js";
 import {registerProductFlow} from "./inventory-product-flow.js";
@@ -259,6 +260,7 @@ const wrap = (fn) => (req, res) =>
 
 const sessions = createSessions(pool, readCol, buildPartnerUser);
 registerCommissionLedger(app,{sessions,odoo,wrap});
+registerVisitMaps(app,{sessions,wrap});
 app.use(purchaseRouteGuard(sessions));
 app.use("/api/admin/finanzas", financeGuard(sessions));
 app.use("/api/notifications", wrap(async (req,res,next) => {
