@@ -92,7 +92,32 @@ export function registerInstallmentReceipts(app,{base,odoo,readCol,pool,wrap}){
  summarize(results,checked,digits);
  const reconciled=checked&&results.every(r=>r.pending!=null)&&Math.abs(results.reduce((s,r)=>s+r.pending,0)-i.amount_residual)<0.0000001;
  if(!reconciled)for(const r of results)if(!r.receipts.length&&checked)r.status="Revisar saldo en Odoo";
- res.json({invoice:n,revision:plan.revision,currency:plan.currency,digits,checkedAt:checked?new Date().toISOString():null,reconciled,rows:results})}));
+ res.json({invoice:n,invoiceNumber:i.name,revision:plan.revision,currency:plan.currency,digits,canDelete:req.verifiedUser.level==="ceo"&&checked&&i.state==="posted",checkedAt:checked?new Date().toISOString():null,reconciled,rows:results})}));
+ app.delete(root+"/:invoice/:number/archivo",express.json({limit:"4kb"}),wrap(async(req,res)=>{
+  guard(req.verifiedUser?.level==="ceo","Solo el CEO puede eliminar recibos.",403);
+  const n=Number(req.params.invoice),j=Number(req.params.number);
+  const {revision,digest,uploadedAt,reference,invoiceNumber,confirm}=req.body||{};
+  guard([n,j,revision].every(v=>Number.isSafeInteger(v)&&v>0)&&confirm===true&&typeof digest==="string"&&/^[a-f0-9]{64}$/.test(digest)&&typeof uploadedAt==="string"&&Number.isFinite(Date.parse(uploadedAt))&&typeof reference==="string"&&typeof invoiceNumber==="string","Confirma el recibo exacto.");
+  const args=[n,revision,j,digest];
+  const where="invoice_id=$1 AND revision=$2 AND installment=$3 AND digest=$4";
+  const {rows:[a]}=await pool.query("SELECT reference,digest,sha1,amount,uploaded_at FROM gen_ar_receipt WHERE "+where,args);
+  guard(a&&a.reference===reference&&new Date(a.uploaded_at).toISOString()===uploadedAt,"El recibo cambió o ya fue eliminado.",409);
+  const [i]=await scoped(odoo,[n]);
+  guard(i?.id===n&&i.name===invoiceNumber&&i.state==="posted"&&id(i.company_id)===12&&id(i.branch_id)===41&&i.move_type==="out_invoice","Factura no disponible.",409);
+  const state=await evidence(odoo,i,a,a.amount==null?null:Number(a.amount));
+  guard(state.status==="Por conciliar"&&!state.paymentId,"Solo se permite eliminar soportes por conciliar.",409);
+  const db=await pool.connect();
+  try{
+   await db.query("BEGIN");await db.query("SELECT pg_advisory_xact_lock($1)",[CLIENT_LOCK]);
+   const plan=(await collectionContext.run(db,()=>readCol(key))).find(p=>p.id===n);
+   guard(plan?.revision===revision&&plan.rows[j-1]&&plan.currency===i.currency_id[1],"El plan cambió. Actualiza antes de eliminar.",409);
+   const del=await db.query("DELETE FROM gen_ar_receipt WHERE "+where+" AND reference=$5 AND date_trunc('milliseconds',uploaded_at)=$6::timestamptz RETURNING installment",[...args,reference,uploadedAt]);
+   guard(del.rowCount===1,"El recibo ya no coincide.",409);
+   await db.query("COMMIT");
+   console.info("gen_ar_receipt_removed",{invoice:n,revision,installment:j,by:req.verifiedUser.id});
+   res.json({ok:true,deleted:1});
+  }catch(e){await db.query("ROLLBACK");throw e}finally{db.release()}
+ }));
  app.post(root+"/:invoice/:number",express.json({limit:"2850kb"}),wrap(async(req,res)=>{
  const n=Number(req.params.invoice),j=Number(req.params.number),rev=req.body?.revision;
  guard([n,j,rev].every(v=>Number.isSafeInteger(v)&&v>0),"Cuota no válida.");

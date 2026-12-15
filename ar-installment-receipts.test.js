@@ -6,6 +6,28 @@ function api({pay=true,duplicates=false,applied=100,curr=2,doc=true,bytes=data,r
 test("Confirmación exige documento idéntico y pago aplicado al importe de la cuota",async()=>{let result=await evidence(api(),inv,receipt,100);assert.equal(result.status,"Pagada · Match");assert.equal((await evidence(api({ref:"BANCO/0007"}),inv,{...receipt,reference:"COPIKON/0321"},100)).status,"Pagada · Match");assert.equal(result.paymentDate,"2026-12-10");for(const opts of [{pay:false},{duplicates:true},{applied:0},{applied:20},{curr:4},{doc:false},{bytes:Buffer.from("otro recibo").toString("base64")}])assert.notEqual((await evidence(api(opts),inv,receipt,100)).status,"Pagada · Match");assert.notEqual((await evidence(api(),{...inv,state:"cancel"},receipt,100)).status,"Pagada · Match")});
 test("No se aceptan HTML, archivos vacíos ni formatos inventados",()=>{for(const bad of ["","$$",Buffer.from("<html>test</html>").toString("base64")])assert.throws(()=>receiptFile(bad));assert.equal(f.mime,"application/pdf")});
 import express from "express";
+test("Eliminar: solo CEO, exige coincidencia, rechaza conciliado y no afecta otros recibos",async()=>{
+ const app=express(),plan={id:27,revision:1,currency:"USD",rows:[{amount:100}]};
+ let user={id:3,level:"manager",username:"admin"},matched=true,rev=1;
+ const stored=[{...f,reference:"QA",amount:100,uploaded_at:new Date()}, {...f,digest:"b".repeat(64),reference:"otro"}];
+ const db={release(){},query:async(sql,args)=>{
+  if(sql.startsWith("SELECT reference"))return {rows:stored.filter(r=>r.digest===args[3])};
+  if(sql.startsWith("DELETE")){assert.deepEqual(args.slice(0,5),[27,1,1,f.digest,"QA"]);stored.splice(0,1);return {rowCount:1}}
+  return {rows:[]}
+ }};
+ registerReceivables(app,{sessions:{authenticate:async()=>user},odoo:{searchRead:async(m,...args)=>m==="account.move"?[{...inv,name:"QA-F",branch_id:[41],move_type:"out_invoice"}]:api({doc:matched}).searchRead(m,...args)},readCol:async()=>[{...plan,revision:rev}],pool:{query:db.query,connect:async()=>db},wrap:fn=>(q,s,n)=>fn(q,s).catch(n)});
+ app.use((e,q,s,n)=>s.status(e.status||500).json({}));const srv=await new Promise(r=>{const s=app.listen(0,"127.0.0.1",()=>r(s))});
+ const body={revision:1,digest:f.digest,reference:"QA",invoiceNumber:"QA-F",uploadedAt:stored[0].uploaded_at.toISOString(),confirm:true};
+ const del=async(extra={})=>(await fetch("http://127.0.0.1:"+srv.address().port+base+"/recibos-cuotas/27/1/archivo",{method:"DELETE",headers:{"Content-Type":"application/json"},body:JSON.stringify({...body,...extra})})).status;
+ try{
+  assert.equal(await del(),403);user={id:4,level:"ceo"};
+  assert.equal(await del(),409);matched=false;
+  assert.equal(await del({confirm:false}),400);assert.equal(await del({reference:"otro"}),409);
+  rev=2;assert.equal(await del(),409);rev=1;
+  assert.equal(stored.length,2);assert.equal(await del(),200);assert.equal(await del(),409);
+  assert.deepEqual(stored.map(r=>r.reference),["otro"]);
+ }finally{srv.closeAllConnections();srv.close()}
+});
 import {paymentDetails,summarize} from "./ar-installment-receipts.js";
 test("Cuatro medios: datos específicos y monto obligatorio",()=>{
  for(const [method,key] of Object.entries({zelle:"transferHolder",usdt:"orderId",efectivo:"cashReceipt",bolivares:"reference"})){
