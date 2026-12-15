@@ -6,6 +6,30 @@ function api({pay=true,duplicates=false,applied=100,curr=2,doc=true,bytes=data,r
 test("Confirmación exige documento idéntico y pago aplicado al importe de la cuota",async()=>{let result=await evidence(api(),inv,receipt,100);assert.equal(result.status,"Pagada · Match");assert.equal((await evidence(api({ref:"BANCO/0007"}),inv,{...receipt,reference:"COPIKON/0321"},100)).status,"Pagada · Match");assert.equal(result.paymentDate,"2026-12-10");for(const opts of [{pay:false},{duplicates:true},{applied:0},{applied:20},{curr:4},{doc:false},{bytes:Buffer.from("otro recibo").toString("base64")}])assert.notEqual((await evidence(api(opts),inv,receipt,100)).status,"Pagada · Match");assert.notEqual((await evidence(api(),{...inv,state:"cancel"},receipt,100)).status,"Pagada · Match")});
 test("No se aceptan HTML, archivos vacíos ni formatos inventados",()=>{for(const bad of ["","$$",Buffer.from("<html>test</html>").toString("base64")])assert.throws(()=>receiptFile(bad));assert.equal(f.mime,"application/pdf")});
 import express from "express";
+test("Soporte en factura: referencia exacta, documento, moneda y aplicación únicos",async()=>{
+ const invoice={...inv,move_type:"out_invoice",branch_id:[41]},proof={...receipt,method:"usdt",reference:"123456789012345678"};
+ for(const opt of [{},{ref:"otro"},{duplicates:true},{pay:false},{applied:0},{applied:99},{curr:4},{bytes:"YWJj"},{wrongInvoice:true},{amount:null}]){
+  const mock=api(opt);
+  const service={searchRead:async(m,d,fields,k)=>{
+   const rows=await mock.searchRead(m,d,fields,k);
+   if(m==="ir.attachment"&&!fields.includes("datas"))return rows.map(r=>({...r,res_id:opt.wrongInvoice?28:27}));
+   if(m==="account.payment"){
+    if(opt.wrongInvoice)return [];
+    assert(d.some(c=>c[0]==="partner_id"&&c[2]===3));
+    assert(d.some(c=>c[0]==="payment_type"&&c[2]==="inbound"));
+    if(opt.amount!==null)assert(d.some(c=>c[0]==="ref"&&c[1]==="="&&c[2]===proof.reference));
+    return rows.map(r=>({...r,ref:opt.ref||proof.reference}));
+   }
+   return rows
+  }};
+  const result=await evidence(service,invoice,proof,opt.amount===null?null:100);
+  assert.equal(result.status==="Pagada · Match",!Object.keys(opt).length,JSON.stringify(opt));
+  if(!Object.keys(opt).length){
+   const row=summarize([{amount:125,receipts:[{...result,amount:100}]}])[0];
+   assert.deepEqual([row.confirmed,row.pending,row.status],[100,25,"Pago parcial"]);
+  }
+ }
+});
 test("Eliminar: solo CEO, exige coincidencia, rechaza conciliado y no afecta otros recibos",async()=>{
  const app=express(),plan={id:27,revision:1,currency:"USD",rows:[{amount:100}]};
  let user={id:3,level:"manager",username:"admin"},matched=true,rev=1;

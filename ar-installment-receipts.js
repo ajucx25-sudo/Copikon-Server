@@ -15,16 +15,25 @@ END $$;`;
 const currencyFields=["id","name","partner_id","currency_id","amount_residual","state","payment_state","move_type","company_id","branch_id"];
 async function scoped(odoo,ids){return ids.length?all(odoo,"account.move",[["id","in",ids],["company_id","=",12],["branch_id","=",41],["move_type","=","out_invoice"]],currencyFields,50000,ctx):[]}
 export function receiptFile(data){guard(typeof data==="string"&&data.length<=2800000&&/^[A-Za-z0-9+/]+={0,2}$/.test(data),"Adjunta un PDF, JPG o PNG de hasta 2 MB.");const b=Buffer.from(data,"base64");guard(b.length>10&&b.length<=2*1024*1024&&b.toString("base64")===data,"Archivo no válido.");const mime=b.subarray(0,5).toString()==="%PDF-"?"application/pdf":b.subarray(0,8).toString("hex")==="89504e470d0a1a0a"?"image/png":b.subarray(0,3).toString("hex")==="ffd8ff"?"image/jpeg":null;guard(mime,"Formato no admitido.");return {b,mime,digest:sum(b,"sha256"),sha1:sum(b,"sha1")}}
-// The reference is transcribed from the submitted proof of payment. Locate candidate payments by attached document, never by that number.
+// An invoice attachment is not tied to a specific payment. Require the
+// identical proof plus its exact reference and a unique allocation.
 export async function evidence(odoo,inv,receipt,amount){
  if(inv.state!=="posted")return {status:"Revisar factura"};
  const docs=await all(odoo,"ir.attachment",[["checksum","=",receipt.sha1],["file_size","<=",2097152],["res_model","in",["account.payment","account.move"]]],["id","res_model","res_id"],50,ctx);
  const targets=model=>docs.filter(d=>d.res_model===model&&Number.isSafeInteger(d.res_id)&&d.res_id>0).map(d=>d.res_id);
  if(!docs.length)return {status:"Por conciliar"};
- const pays=await all(odoo,"account.payment",[["company_id","=",12],["partner_id","=",id(inv.partner_id)],["payment_type","=","inbound"],["state","=","posted"],"|",["id","in",targets("account.payment")],["move_id","in",targets("account.move")]],["id","name","move_id","date"],50,ctx);
+ const onInvoice=docs.filter(d=>d.res_model==="account.move"&&d.res_id===inv.id);
+ const ref=receipt.reference?.trim();
+ const invoiceProof=onInvoice.length>0&&id(inv.branch_id)===41&&id(inv.company_id)===12&&inv.move_type==="out_invoice"&&Number.isFinite(amount)&&amount>0&&!!ref&&!!receipt.method;
+ const domain=[["company_id","=",12],["partner_id","=",id(inv.partner_id)],["payment_type","=","inbound"],["state","=","posted"]];
+ if(invoiceProof)domain.push("|",["ref","=",ref]);
+ domain.push("|",["id","in",targets("account.payment")],["move_id","in",targets("account.move").filter(v=>v!==inv.id)]);
+ const pays=await all(odoo,"account.payment",domain,["id","name","move_id","date",...(invoiceProof?["ref"]:[])],50,ctx);
  const verified=[];let note="Por conciliar";
  for(const p of pays){const pm=id(p.move_id);if(!Number.isSafeInteger(pm)||!pm)continue;
- const related=docs.filter(d=>d.res_model==="account.payment"&&d.res_id===p.id||d.res_model==="account.move"&&d.res_id===pm);if(!related.length)continue;
+ const related=docs.filter(d=>d.res_model==="account.payment"&&d.res_id===p.id||d.res_model==="account.move"&&d.res_id===pm);
+ if(invoiceProof&&p.ref===ref)related.push(...onInvoice);
+ if(!related.length)continue;
  const allocated=await all(odoo,"account.partial.reconcile",[["debit_move_id.move_id","=",inv.id],["credit_move_id.move_id","=",pm]],["id","debit_currency_id","debit_amount_currency"],100,ctx);
  if(!allocated.length)continue;
  const files=await byIds(odoo,"ir.attachment",related.map(a=>a.id),["id","datas"],ctx);
@@ -100,7 +109,7 @@ export function registerInstallmentReceipts(app,{base,odoo,readCol,pool,wrap}){
   guard([n,j,revision].every(v=>Number.isSafeInteger(v)&&v>0)&&confirm===true&&typeof digest==="string"&&/^[a-f0-9]{64}$/.test(digest)&&typeof uploadedAt==="string"&&Number.isFinite(Date.parse(uploadedAt))&&typeof reference==="string"&&typeof invoiceNumber==="string","Confirma el recibo exacto.");
   const args=[n,revision,j,digest];
   const where="invoice_id=$1 AND revision=$2 AND installment=$3 AND digest=$4";
-  const {rows:[a]}=await pool.query("SELECT reference,digest,sha1,amount,uploaded_at FROM gen_ar_receipt WHERE "+where,args);
+  const {rows:[a]}=await pool.query("SELECT reference,digest,sha1,amount,uploaded_at,method FROM gen_ar_receipt WHERE "+where,args);
   guard(a&&a.reference===reference&&new Date(a.uploaded_at).toISOString()===uploadedAt,"El recibo cambió o ya fue eliminado.",409);
   const [i]=await scoped(odoo,[n]);
   guard(i?.id===n&&i.name===invoiceNumber&&i.state==="posted"&&id(i.company_id)===12&&id(i.branch_id)===41&&i.move_type==="out_invoice","Factura no disponible.",409);
