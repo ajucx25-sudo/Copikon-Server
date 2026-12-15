@@ -37,7 +37,7 @@ export function view(invoice,plan,legacy,day){
  const rows=legacy?(legacyOk?oldRows:[]):changed?[]:plan?plan.rows:invoice.due?[{date:invoice.due,amount:invoice.balance}]:[];
  const alerts=rows.flatMap((r,i)=>{if(!validDay(r.date))return [];const days=(Date.parse(r.date)-Date.parse(day))/86400000;
  return days<=7?[{...r,days,label:plan||legacy?`Cuota ${i+1}`:"Factura sin plan"}]:[];});
- return {...invoice,status,review:changed||(!!legacy&&!legacyOk),alerts,revision:plan?.revision||0,rows:legacy?(legacyOk?oldRows:[]):plan?.rows||[],legacy:!!legacy};
+ return {...invoice,status,review:changed||(!!legacy&&!legacyOk),receiptOnly:!!(changed&&!legacy&&plan.currency===invoice.currency&&invoice.balance<plan.balance),alerts,revision:plan?.revision||0,rows:legacy?(legacyOk?oldRows:[]):plan?.rows||[],legacy:!!legacy};
 }
 const legacyFor=(rows,id)=>rows.find(p=>Number(p.move_id)===id&&p.kind==="ar"&&!["cancelled","paid"].includes(p.status));
 export async function assertNoGeneratorsPlan(readCol,p){
@@ -54,7 +54,7 @@ export function registerReceivables(app,{sessions,odoo,readCol,writeCol,wrap,poo
  if(old&&(await pool.query("SELECT 1 FROM gen_ar_receipt WHERE invoice_id=$1 LIMIT 1",[id])).rowCount)fail("Este plan tiene comprobantes vinculados. No se pueden reemplazar sus cuotas.",409);
  if(legacyFor(await readCol("paymentPromises"),id))fail("Esta factura ya tiene un plan en Administración general.",409);
  if(b?.revision!==(old?.revision||0)||b?.balance!==i.balance||b?.currency!==i.currency)fail("El plan o el saldo cambió. Actualiza la cartera y revisa los importes.",409);
- const rows=installments(b.rows,i),plan={id,revision:(old?.revision||0)+1,rows,currency:i.currency,balance:i.balance,by:req.verifiedUser.id,at:new Date().toISOString()};
+ const rows=installments(b.rows,i),plan={id,revision:(old?.revision||0)+1,rows,currency:i.currency,digits:i.digits,balance:i.balance,by:req.verifiedUser.id,at:new Date().toISOString()};
  await writeCol(key,[...plans.filter(p=>p.id!==id),plan]);res.json({ok:true,revision:plan.revision});
  }));
 }

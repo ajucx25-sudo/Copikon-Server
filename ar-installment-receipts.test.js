@@ -6,6 +6,26 @@ function api({pay=true,duplicates=false,applied=100,curr=2,doc=true,bytes=data,r
 test("Confirmación exige documento idéntico y pago aplicado al importe de la cuota",async()=>{let result=await evidence(api(),inv,receipt,100);assert.equal(result.status,"Pagada · Match");assert.equal((await evidence(api({ref:"BANCO/0007"}),inv,{...receipt,reference:"COPIKON/0321"},100)).status,"Pagada · Match");assert.equal(result.paymentDate,"2026-12-10");for(const opts of [{pay:false},{duplicates:true},{applied:0},{applied:20},{curr:4},{doc:false},{bytes:Buffer.from("otro recibo").toString("base64")}])assert.notEqual((await evidence(api(opts),inv,receipt,100)).status,"Pagada · Match");assert.notEqual((await evidence(api(),{...inv,state:"cancel"},receipt,100)).status,"Pagada · Match")});
 test("No se aceptan HTML, archivos vacíos ni formatos inventados",()=>{for(const bad of ["","$$",Buffer.from("<html>test</html>").toString("base64")])assert.throws(()=>receiptFile(bad));assert.equal(f.mime,"application/pdf")});
 import express from "express";
+import {paymentDetails,summarize} from "./ar-installment-receipts.js";
+test("Cuatro medios: datos específicos y monto obligatorio",()=>{
+ for(const [method,key] of Object.entries({zelle:"transferHolder",usdt:"orderId",efectivo:"cashReceipt",bolivares:"reference"})){
+  const payload={method,amount:20.15,[key]:"0012",bank:"Banco de prueba"};
+  assert.equal(paymentDetails(payload).reference,"0012");
+  assert.throws(()=>paymentDetails({...payload,[key]:"  "}));
+  for(const amount of [undefined,0,-1,0.001,"50",Infinity])assert.throws(()=>paymentDetails({...payload,amount}));
+ }
+ assert.throws(()=>paymentDetails({method:"bolivares",reference:"1",amount:10}));
+});
+test("Cuota con dos soportes: parcial, completa, pago duplicado y datos sin verificar",()=>{
+ const ok=(paymentId,amount)=>({paymentId,amount,applied:amount,status:"Pagada · Match"});
+ const read=(receipts,checked=true)=>summarize([{amount:100,receipts}],checked)[0];
+ const partial=read([ok(1,40),{status:"Por conciliar",amount:60}]);
+ assert.deepEqual([partial.registered,partial.confirmed,partial.pending,partial.status],[100,40,60,"Pago parcial"]);
+ assert.equal(read([ok(1,40),ok(2,60)]).status,"Pagada · Match");
+ assert.equal(read([ok(1,50),ok(1,50)]).confirmed,0);
+ assert.equal(read([ok(1,40)],false).pending,null);
+ assert.equal(read([{amount:null,status:"Por conciliar"}]).registered,null);
+});
 import {registerReceivables,base} from "./generators-receivables.js";
 test("API de recibos: acceso, duplicados, factura cerrada y fallo de verificación",async()=>{
  const app=express();let user=null,saved=null,offline=false;const i={...inv,id:27,branch_id:[41],move_type:"out_invoice",name:"QA",amount_residual:0,payment_state:"paid"};
@@ -14,7 +34,7 @@ test("API de recibos: acceso, duplicados, factura cerrada y fallo de verificaci�
  registerReceivables(app,{sessions:{authenticate:async()=>user},odoo:{searchRead:async(m,...args)=>{if(m==="account.move")return [i];if(offline)throw Error("offline");return api().searchRead(m,...args)}},readCol:async()=>[plan],pool:{query:db.query,connect:async()=>db},wrap:fn=>(q,s,n)=>fn(q,s).catch(n)});
  app.use((e,q,s,n)=>s.status(e.status||500).json({}));const srv=await new Promise(r=>{const s=app.listen(0,"127.0.0.1",()=>r(s))});const url="http://127.0.0.1:"+srv.address().port+base+"/recibos-cuotas";
  try{assert.equal((await fetch(url+"/27/1/archivo")).status,401);user={id:3,isExternal:true};assert.equal((await fetch(url)).status,403);user={id:3,moduleAccess:["generators-administracion"]};
- assert.equal((await(await fetch(url)).json()).plans[0].balance,0);const post=data=>fetch(url+"/27/1",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({data,revision:1,reference:"PAGO/1"})});
+ assert.equal((await(await fetch(url)).json()).plans[0].balance,0);const post=data=>fetch(url+"/27/1",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({data,revision:1,method:"bolivares",amount:100,bank:"Prueba",reference:"PAGO/1"})});
  assert.equal((await post("bad")).status,400);assert.equal((await post(data)).status,201);assert.equal((await post(data)).status,409);const download=await fetch(url+"/27/1/archivo");assert.equal(download.headers.get("cache-control"),"no-store");assert.deepEqual(Buffer.from(await download.arrayBuffer()),f.b);
  const read=async()=>(await(await fetch(url+"/27")).json()).rows[0];let row=await read();assert.equal(row.status,"Pagada · Match");assert.equal(row.date,"2026-11-10");offline=true;assert.equal((await read()).status,"Sin verificar en Odoo");
  }finally{srv.closeAllConnections();srv.close()}
