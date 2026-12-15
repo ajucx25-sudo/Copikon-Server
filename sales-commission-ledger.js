@@ -12,11 +12,25 @@ export async function commissionLedger(odoo,day=new Intl.DateTimeFormat("en-CA",
  const byMonth=new Map(months.map(m=>[m,new Map()])),portfolio=new Map(),reviews=new Map();
  const add=(map,cc,key,v)=>{const c=currencies.get(cc),x=map.get(cc)||{currency:c?.name,digits:c?.decimal_places};x[key]=(x[key]??0)+money(v,c);assert(Number.isSafeInteger(x[key]));map.set(cc,x)};
  const warns=(month,reason)=>{const r=reviews.get(month)||{};r[reason]=(r[reason]||0)+1;reviews.set(month,r)};
- const docs=["id","company_id","branch_id","currency_id","move_type","state","invoice_date","amount_total","amount_residual","reversed_entry_id"];
+ const docs=["id","company_id","branch_id","currency_id","move_type","state","invoice_date","amount_total","amount_untaxed","amount_residual","reversed_entry_id"];
+ const basis=i=>{
+  const c=currencies.get(id(i.currency_id));
+  try{
+   const total=money(i.amount_total,c),net=money(i.amount_untaxed,c);
+   return total>=0&&net>=0&&net<=total?{total,net}:null;
+  }catch{return null}
+ };
+ const applied=new Map();
  const docOk=i=>assert(good(i?.id)&&id(i.company_id)===12&&id(i.branch_id)===41&&i.state==="posted"&&["out_invoice","out_refund"].includes(i.move_type)&&typeof i.invoice_date==="string");
  let salesOk=false,cashOk=false,arOk=false;
  try{const sales=await read("account.move",[...scope,["move_type","in",["out_invoice","out_refund"]],["invoice_date",">=",start],["invoice_date","<=",day]],docs);
- for(const i of sales){docOk(i);add(byMonth.get(i.invoice_date.slice(0,7)),id(i.currency_id),"sales",i.amount_total*(i.move_type==="out_invoice"?1:-1))}salesOk=true}catch{}
+ for(const i of sales){
+  docOk(i);
+  const b=byMonth.get(i.invoice_date.slice(0,7)),cc=id(i.currency_id),sign=i.move_type==="out_invoice"?1:-1;
+  add(b,cc,"sales",i.amount_total*sign);
+  if(basis(i))add(b,cc,"salesNet",i.amount_untaxed*sign);
+  else b.get(cc).missingSalesNet=true;
+ }salesOk=true}catch{}
  try{const ar=await read("account.move",[...scope,["move_type","=","out_invoice"],["invoice_date","<=",day],["amount_residual",">",0]],docs);
  for(const i of ar){docOk(i);assert(i.amount_residual>0);add(portfolio,id(i.currency_id),"balance",i.amount_residual);if(i.invoice_date>=start)add(portfolio,id(i.currency_id),"cycle",i.amount_residual)}arOk=true}catch{}
  try{for(const refund of [false,true]){
@@ -47,10 +61,32 @@ export async function commissionLedger(odoo,day=new Intl.DateTimeFormat("en-CA",
  if(!origin||origin.move_type!=="out_invoice"||id(origin.company_id)!==12||id(origin.branch_id)!==41||origin.state!=="posted"||!/^\d{4}-\d{2}-\d{2}$/.test(origin.invoice_date)||origin.invoice_date>day){warns(month,"Documento de origen fuera de alcance o sin fecha confirmada");continue}
  const stratum=origin.invoice_date>=start?"cycleCash":origin.invoice_date>="2026-09-01"?"sepCash":"olderCash";
  add(b,cc,stratum,refund?-amount:amount);
+ if(stratum==="cycleCash"){
+  const item=applied.get(inv.id)||{inv,cc,sign:refund?-1:1,amounts:new Map()};
+  const paid=(item.amounts.get(month)||0)+money(amount,currencies.get(cc));
+  assert(Number.isSafeInteger(paid));item.amounts.set(month,paid);applied.set(inv.id,item);
  }
- }cashOk=true}catch{}
+ }
+ }
+ // Round cumulative untaxed cash per document, not each separate payment.
+ for(const {inv,cc,sign,amounts} of applied.values()){
+  const tax=basis(inv),gross=[...amounts.values()].reduce((s,v)=>s+v,0);
+  let paid=0,prev=0;
+  for(const [month,v] of [...amounts].sort(([a],[b])=>a.localeCompare(b))){
+   const row=byMonth.get(month).get(cc);
+   if(!tax?.total||gross>tax.total){
+    row.missingBasis=true;warns(month,"Base sin impuestos no verificable");continue;
+   }
+   paid+=v;
+   const subtotal=Number((BigInt(paid)*BigInt(tax.net)+BigInt(tax.total)/2n)/BigInt(tax.total));
+   row.commissionBase=(row.commissionBase??0)+sign*(subtotal-prev);
+   assert(Number.isSafeInteger(row.commissionBase));prev=subtotal;
+  }
+ }
+ cashOk=true}catch{}
  const used=new Set([...portfolio.keys(),...[...byMonth.values()].flatMap(b=>[...b.keys()])]);const out=months.map(month=>({month,review:cashOk?(reviews.get(month)||{}):{},rows:[...used].map(cc=>{const c=currencies.get(cc),r=byMonth.get(month).get(cc)||{},pending=!!reviews.get(month);
  const cohort=(k)=>cashOk&&(!pending||r[k]!=null)?(r[k]??0)/10**c.decimal_places:null;
- return {currency:c.name,sales:salesOk?(r.sales??0)/10**c.decimal_places:null,cash:cohort("cash"),prior:cohort("prior"),cycleCash:cohort("cycleCash"),sepCash:cohort("sepCash"),olderCash:cohort("olderCash")}})}));
+ const commissionBase=r.missingBasis?null:cohort("commissionBase");
+ return {currency:c.name,sales:salesOk?(r.sales??0)/10**c.decimal_places:null,salesNet:salesOk&&!r.missingSalesNet?(r.salesNet??0)/10**c.decimal_places:null,commissionBase,cash:cohort("cash"),prior:cohort("prior"),cycleCash:cohort("cycleCash"),sepCash:cohort("sepCash"),olderCash:cohort("olderCash")}})}));
  return {policy:"generators-commissions-v1",balanceStart:start,company:12,branch:41,day,salesOk,cashOk,arOk,portfolio:arOk?[...portfolio.values()].map(r=>({currency:r.currency,balance:r.balance/10**r.digits,cycle:(r.cycle??0)/10**r.digits})):null,months:out};
 }
