@@ -6,6 +6,27 @@ function api({pay=true,duplicates=false,applied=100,curr=2,doc=true,bytes=data,r
 test("Confirmación exige documento idéntico y pago aplicado al importe de la cuota",async()=>{let result=await evidence(api(),inv,receipt,100);assert.equal(result.status,"Pagada · Match");assert.equal((await evidence(api({ref:"BANCO/0007"}),inv,{...receipt,reference:"COPIKON/0321"},100)).status,"Pagada · Match");assert.equal(result.paymentDate,"2026-12-10");for(const opts of [{pay:false},{duplicates:true},{applied:0},{applied:20},{curr:4},{doc:false},{bytes:Buffer.from("otro recibo").toString("base64")}])assert.notEqual((await evidence(api(opts),inv,receipt,100)).status,"Pagada · Match");assert.notEqual((await evidence(api(),{...inv,state:"cancel"},receipt,100)).status,"Pagada · Match")});
 test("No se aceptan HTML, archivos vacíos ni formatos inventados",()=>{for(const bad of ["","$$",Buffer.from("<html>test</html>").toString("base64")])assert.throws(()=>receiptFile(bad));assert.equal(f.mime,"application/pdf")});
 import express from "express";
+test("Orden USDT sin archivo idéntico: solo un pago exacto con soporte de la factura",async()=>{
+ const invoice={...inv,move_type:"out_invoice",branch_id:[41]},proof={...receipt,method:"usdt",reference:"123456789012345678"};
+ for(const opt of [{},{ref:"otra"},{duplicates:true},{pay:false},{applied:0},{applied:90},{curr:4},{missing:true},{multiple:true},{other:true},{wrongAmount:true}]){
+  const mock=api({...opt,doc:false});
+  const service={searchRead:async(m,d,fields,k)=>{
+   if(m==="ir.attachment"&&d.some(x=>x[0]==="create_date")){
+    assert(d.some(x=>x[0]==="res_id"&&x[2]===27));
+    return Array.from({length:opt.missing?0:opt.multiple?2:1},(_,i)=>({id:i+1,res_id:27,res_model:"account.move"}));
+   }
+   const rows=await mock.searchRead(m,d,fields,k);
+   if(m==="account.payment"){
+    assert(d.some(x=>x[0]==="ref"&&x[2]===proof.reference));
+    return rows.map(p=>({...p,ref:opt.ref||proof.reference,journal_id:[5,opt.other?"Banco":"Caja USDT"],amount:opt.wrongAmount?101:100,currency_id:[2]}))
+   }
+   return rows
+  }};
+  const result=await evidence(service,invoice,proof,100);
+  assert.equal(result.matchBy==="usdtOrder",!Object.keys(opt).length,JSON.stringify(opt));
+  if(Object.keys(opt).length)assert.notEqual(result.status,"Pagada · Match");
+ }
+});
 test("Soporte en factura: referencia exacta, documento, moneda y aplicación únicos",async()=>{
  const invoice={...inv,move_type:"out_invoice",branch_id:[41]},proof={...receipt,method:"usdt",reference:"123456789012345678"};
  for(const opt of [{},{ref:"otro"},{duplicates:true},{pay:false},{applied:0},{applied:99},{curr:4},{bytes:"YWJj"},{wrongInvoice:true},{amount:null}]){

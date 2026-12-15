@@ -15,27 +15,43 @@ END $$;`;
 const currencyFields=["id","name","partner_id","currency_id","amount_residual","state","payment_state","move_type","company_id","branch_id"];
 async function scoped(odoo,ids){return ids.length?all(odoo,"account.move",[["id","in",ids],["company_id","=",12],["branch_id","=",41],["move_type","=","out_invoice"]],currencyFields,50000,ctx):[]}
 export function receiptFile(data){guard(typeof data==="string"&&data.length<=2800000&&/^[A-Za-z0-9+/]+={0,2}$/.test(data),"Adjunta un PDF, JPG o PNG de hasta 2 MB.");const b=Buffer.from(data,"base64");guard(b.length>10&&b.length<=2*1024*1024&&b.toString("base64")===data,"Archivo no válido.");const mime=b.subarray(0,5).toString()==="%PDF-"?"application/pdf":b.subarray(0,8).toString("hex")==="89504e470d0a1a0a"?"image/png":b.subarray(0,3).toString("hex")==="ffd8ff"?"image/jpeg":null;guard(mime,"Formato no admitido.");return {b,mime,digest:sum(b,"sha256"),sha1:sum(b,"sha1")}}
-// An invoice attachment is not tied to a specific payment. Require the
-// identical proof plus its exact reference and a unique allocation.
+// Distinguish exact documents from ledger matches by unique USDT order.
 export async function evidence(odoo,inv,receipt,amount){
  if(inv.state!=="posted")return {status:"Revisar factura"};
  const docs=await all(odoo,"ir.attachment",[["checksum","=",receipt.sha1],["file_size","<=",2097152],["res_model","in",["account.payment","account.move"]]],["id","res_model","res_id"],50,ctx);
  const targets=model=>docs.filter(d=>d.res_model===model&&Number.isSafeInteger(d.res_id)&&d.res_id>0).map(d=>d.res_id);
- if(!docs.length)return {status:"Por conciliar"};
  const onInvoice=docs.filter(d=>d.res_model==="account.move"&&d.res_id===inv.id);
  const ref=receipt.reference?.trim();
- const invoiceProof=onInvoice.length>0&&id(inv.branch_id)===41&&id(inv.company_id)===12&&inv.move_type==="out_invoice"&&Number.isFinite(amount)&&amount>0&&!!ref&&!!receipt.method;
+ const scopedReceipt=id(inv.branch_id)===41&&id(inv.company_id)===12&&inv.move_type==="out_invoice"&&Number.isFinite(amount)&&amount>0&&!!ref&&!!receipt.method;
+ const invoiceProof=onInvoice.length>0&&scopedReceipt;
+ const orderOnly=!docs.length&&scopedReceipt&&receipt.method==="usdt"&&/^\d{15,32}$/.test(ref);
+ if(!docs.length&&!orderOnly)return {status:"Por conciliar"};
  const domain=[["company_id","=",12],["partner_id","=",id(inv.partner_id)],["payment_type","=","inbound"],["state","=","posted"]];
- if(invoiceProof)domain.push("|",["ref","=",ref]);
- domain.push("|",["id","in",targets("account.payment")],["move_id","in",targets("account.move").filter(v=>v!==inv.id)]);
- const pays=await all(odoo,"account.payment",domain,["id","name","move_id","date",...(invoiceProof?["ref"]:[])],50,ctx);
+ if(orderOnly)domain.push(["ref","=",ref],["is_internal_transfer","=",false],["partner_type","=","customer"]);
+ else{
+  if(invoiceProof)domain.push("|",["ref","=",ref]);
+  domain.push("|",["id","in",targets("account.payment")],["move_id","in",targets("account.move").filter(v=>v!==inv.id)]);
+ }
+ const pays=await all(odoo,"account.payment",domain,["id","name","move_id","date",...(invoiceProof||orderOnly?["ref"]:[]),...(orderOnly?["journal_id","currency_id","amount"]:[])],50,ctx);
+ if(orderOnly&&pays.length>1)return {status:"Revisar coincidencias"};
  const verified=[];let note="Por conciliar";
  for(const p of pays){const pm=id(p.move_id);if(!Number.isSafeInteger(pm)||!pm)continue;
  const related=docs.filter(d=>d.res_model==="account.payment"&&d.res_id===p.id||d.res_model==="account.move"&&d.res_id===pm);
  if(invoiceProof&&p.ref===ref)related.push(...onInvoice);
- if(!related.length)continue;
+ if(orderOnly){
+  if(p.ref!==ref||id(p.currency_id)!==id(inv.currency_id)||p.amount!==amount||!Array.isArray(p.journal_id)||!/\bUSDT\b/i.test(p.journal_id[1]))continue;
+ }else if(!related.length)continue;
  const allocated=await all(odoo,"account.partial.reconcile",[["debit_move_id.move_id","=",inv.id],["credit_move_id.move_id","=",pm]],["id","debit_currency_id","debit_amount_currency"],100,ctx);
  if(!allocated.length)continue;
+ if(orderOnly){
+  // Never claim the files are identical. Verify the order on the posted
+  // payment and the existence of invoice evidence for the payment date.
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(p.date))continue;
+  const start=Date.parse(p.date+"T04:00:00Z"),utc=t=>new Date(t).toISOString().slice(0,19).replace("T"," ");
+  const attachments=await all(odoo,"ir.attachment",[["res_model","=","account.move"],["res_id","=",inv.id],["type","=","binary"],["mimetype","in",["image/png","image/jpeg","application/pdf"]],["create_date",">=",utc(start)],["create_date","<",utc(start+86400000)]],["id","res_id","res_model"],50,ctx);
+  if(attachments.length!==1||attachments[0].res_id!==inv.id||attachments[0].res_model!=="account.move"){note="Revisar soporte de la factura";continue}
+  verified.push({p,allocated});continue;
+ }
  const files=await byIds(odoo,"ir.attachment",related.map(a=>a.id),["id","datas"],ctx);
  if(!files.some(a=>related.some(d=>d.id===a.id)&&typeof a.datas==="string"&&a.datas.length<=2800000&&sum(Buffer.from(a.datas,"base64"),"sha256")===receipt.digest)){note="Revisar archivo";continue}
  verified.push({p,allocated})}
@@ -44,7 +60,7 @@ export async function evidence(odoo,inv,receipt,amount){
  if(allocated.some(a=>id(a.debit_currency_id)!==id(inv.currency_id)||!Number.isFinite(a.debit_amount_currency)||a.debit_amount_currency<=0))return {status:"Revisar moneda"};
  const applied=allocated.reduce((s,a)=>s+a.debit_amount_currency,0);
  if(amount!=null&&Math.abs(applied-amount)>0.0000001)return {status:"Revisar importe aplicado"};
- return {status:"Pagada · Match",applied,payment:p.name,paymentId:p.id,paymentDate:p.date};
+ return {status:"Pagada · Match",applied,payment:p.name,paymentId:p.id,paymentDate:p.date,matchBy:orderOnly?"usdtOrder":"file"};
 }
 const fields={zelle:"transferHolder",usdt:"orderId",bolivares:"reference",efectivo:"cashReceipt"};
 function label(v){
