@@ -118,7 +118,16 @@ export async function comparison({odoo,readCol,readInventory}){
     return {rows:rows.filter(r=>!r.physicalOnly||r.locations===null||r.locations.some(l=>l.quantity||l.reserved)).map(r=>({...r,stages:staged?(staged.get(r.code)||{transit:0,production:0}):null})),commercialAt:c.observedAt,physicalAt:new Date().toISOString()};
   }catch{return {rows:original.map(r=>({...r,locations:null})),commercialAt:c.observedAt,physicalAt:null};}
 }
+function catalogPhotoId(p){
+  if(!p?.imageUrl||p.imageSource==="manual"||["inactivo","archived","archivado"].includes(p.status))return null;
+  const proxy=String(p.imageUrl).match(/^\/api\/erp\/products\/odoo-image\/(\d+)(?:[?#].*)?$/);
+  if(!proxy&&!(p.imageSource==="odoo"&&String(p.imageUrl).startsWith("data:image/")))return null;
+  const id=Number(proxy?.[1]??p.odooId);
+  return positive(id)&&(!p.odooId||Number(p.odooId)===id)?id:null;
+}
 export function registerInventoryComparison(app,deps){
+  // Only products actually returned in an authorized seller catalog are eligible.
+  let photos=new Map(),expires=0;
   let pendingDocuments;
   const documents=()=>pendingDocuments??=readBillTransit(deps.odoo,true,true).then(feed=>{
     requireValue(feed?.ok===true&&feed.companyId===12&&feed.supplierId===202455&&
@@ -136,6 +145,27 @@ export function registerInventoryComparison(app,deps){
     res.set("Cache-Control","private, no-store");
     if(!req.verifiedUser)return res.sendStatus(401);
     if(!canAccessPath(req.verifiedUser,"/api/generators/seller-catalog","GET"))return res.sendStatus(403);
+    if(Object.hasOwn(req.query,"photo")){
+      const code=req.query.photo;
+      if(typeof code!=="string"||!photos.has(code)||Date.now()>=expires)return res.sendStatus(404);
+      const id=photos.get(code);
+      try{
+        const current=(await deps.readCol("erpProducts")).filter(p=>String(p.code||p.sku||"").trim()===code);
+        if(current.length!==1||catalogPhotoId(current[0])!==id)return res.sendStatus(404);
+        const [product]=await deps.odoo.searchRead("product.product",
+          [["id","=",id],["default_code","=",code],["company_id","in",[false,12]]],
+          ["image_1920"],{limit:1,context:{allowed_company_ids:[12],bin_size:false}});
+        const raw=product?.image_1920;
+        if(typeof raw!=="string"||!raw||raw.length>20*1024*1024)return res.sendStatus(404);
+        const b=Buffer.from(raw,"base64");
+        const type=b.subarray(0,3).toString("hex")==="ffd8ff"?"jpeg":
+          b.subarray(0,8).toString("hex")==="89504e470d0a1a0a"?"png":
+          b.toString("ascii",0,4)==="RIFF"&&b.toString("ascii",8,12)==="WEBP"?"webp":
+          /^GIF8[79]a/.test(b.toString("ascii",0,6))?"gif":null;
+        if(!type)return res.sendStatus(404);
+        return res.set("X-Content-Type-Options","nosniff").type("image/"+type).send(b);
+      }catch{return res.sendStatus(502);}
+    }
     try{const [inventory,catalog,flow]=await Promise.all([load(),deps.readCol("erpProducts"),documents()]);
       if(!inventory.physicalAt)throw Error();
       const byCode=new Map(),ambiguous=new Set();for(const p of catalog){const code=String(p.code||p.sku||"").trim();if(byCode.has(code))ambiguous.add(code);byCode.set(code,p);}
@@ -144,6 +174,7 @@ export function registerInventoryComparison(app,deps){
       for(const {code,name,unit,transit,production} of flow.values()){
         if(!rows.has(code)&&(transit>0||production>0))rows.set(code,{code,name,unit,locations:null});
       }
+      const eligible=new Map();
       const products=[...rows.values()].flatMap(r=>{
         const p=byCode.get(r.code)||{};
         const doc=flow.get(r.code);
@@ -153,13 +184,17 @@ export function registerInventoryComparison(app,deps){
         const out={id:r.code,code:r.code,name:r.catalogName||r.name||r.code,stock,transit:stages?.transit??null,production:stages?.production??null,unit:r.unit||stages?.unit||"",_catalogDispatch:true};
         if(r.catalogSalesText)out.description=r.catalogSalesText;
         if(byCode.has(r.code)&&!ambiguous.has(r.code)){
+          const photoId=catalogPhotoId(p);
+          if(photoId){eligible.set(r.code,photoId);out.catalogHD=true;}
           Object.assign(out,r.sheetPrices||{});
           out.technical=Object.fromEntries(catalogSpecs.filter(k=>(typeof p[k]==="string"&&p[k].trim())||Number.isFinite(p[k])).map(k=>[k,p[k]]));
         }
         if(showSites&&Array.isArray(r.locations))out.dispatchSites=r.locations.filter(l=>dispatchPaths.has(l.name.trim().toUpperCase())&&l.quantity-l.reserved!==0).map(l=>({site:l.name.trim().toUpperCase(),free:l.quantity-l.reserved}));
         for(const k of ["brand","category","model","kva","kw","imageUrl"])if(!ambiguous.has(r.code)&&["number","string"].includes(typeof p[k]))out[k]=p[k];
         return [out];
-      });res.json({physicalAt:inventory.physicalAt,products});
+      });
+      photos=eligible;expires=Date.now()+30*60*1000;
+      res.json({physicalAt:inventory.physicalAt,products});
     }catch{res.status(503).json({message:"No se pudo verificar el catálogo."});}
   });
   app.get(path,async(req,res)=>{res.set("Cache-Control","private, no-store");

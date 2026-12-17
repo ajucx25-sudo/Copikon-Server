@@ -33,6 +33,36 @@ function fixture(){
  const deps={odoo,readInventory:async()=>({source:"odoo-po-invoices",complete:true,observedAt:new Date().toISOString(),companies:[{id:7}],rows:[{code:sku,name:"Generador",uomId:1,uomLabel:"Unidades",productIds:[51,52],balance:-2,pending:0,creditUnits:5}]}),readCol:async()=>[{code:"SIN-VINCULO",brand:"BAIFA",category:"generador"}]};
  return {deps,products,quants,locations};
 }
+test("Catálogo HD: solo al abrir una ficha elegible; manual y duplicados no se sustituyen",async t=>{
+ const {deps}=fixture(),app=express(),read=deps.odoo.searchRead;
+ const product={code:sku,odooId:51,imageUrl:"/api/erp/products/odoo-image/51"};
+ let catalog=[product],calls=0;
+ deps.readCol=async()=>catalog;
+ deps.odoo.searchRead=async(m,d,fields,opts)=>{
+   if(!fields.includes("image_1920"))return read(m,d,fields,opts);
+   calls++;
+   assert.deepEqual(opts.context.allowed_company_ids,[12]);
+   assert.deepEqual(d,[["id","=",51],["default_code","=",sku],["company_id","in",[false,12]]]);
+   return [{image_1920:"/9j/2Q=="}];
+ };
+ app.use((req,res,next)=>{if(req.headers.role)req.verifiedUser={level:"vendedor",moduleAccess:JSON.stringify([req.headers.role])};next()});
+ registerInventoryComparison(app,deps);
+ const s=app.listen(0,"127.0.0.1");await new Promise(r=>s.once("listening",r));t.after(()=>s.close());
+ const url="http://127.0.0.1:"+s.address().port+"/api/generators/seller-catalog",opt={headers:{role:"generators-ventas"}};
+ const list=async()=> (await(await fetch(url,opt)).json()).products.find(p=>p.code===sku);
+ const photo=url+"?photo="+sku;
+ assert.equal((await list()).catalogHD,true);assert.equal(calls,0);
+ assert.equal((await fetch(photo)).status,401);
+ assert.equal((await fetch(photo,{headers:{role:"otro"}})).status,403);
+ assert.equal((await fetch(url+"?photo=51",opt)).status,404);
+ const res=await fetch(photo,opt);assert.equal(res.status,200);assert.equal(res.headers.get("content-type"),"image/jpeg");
+ product.imageSource="manual";
+ assert.equal((await fetch(photo,opt)).status,404);assert.equal((await list()).catalogHD,undefined);
+ product.imageSource="odoo";product.imageUrl="data:image/jpeg;base64,AA==";
+ assert.equal((await list()).catalogHD,true);
+ catalog=[product,product];assert.equal((await list()).catalogHD,undefined);
+ assert.equal(calls,1);
+});
 test("Catálogo: mismo saldo documental que Inventario, sin exponer compras ni perder existencias si falla",async t=>{
  const {deps}=fixture(),read=deps.odoo.searchRead;
  const company_id=[12],party={company_id,partner_id:[202455],currency_id:[2,"USD"]},unit=[1,"Unidades"];
