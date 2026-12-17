@@ -1,5 +1,6 @@
 import {all} from "./baifa-client-sync.js";
 import {catalogStages} from "./catalog-stages.js";
+import {readBillTransit} from "./baifa-bill-transit.js";
 import {canAccessPath} from "./secure-access.js";
 const path="/api/generators/inventory/comparison";
 const dispatchPaths=new Set(["CCS/STOCK","BTO/STOCK","TDA-B/STOCK","INV/STOCK","ATR/STOCK","VAL/STOCK","MCY/STOCK","GEN/STOCK"]);
@@ -118,21 +119,38 @@ export async function comparison({odoo,readCol,readInventory}){
   }catch{return {rows:original.map(r=>({...r,locations:null})),commercialAt:c.observedAt,physicalAt:null};}
 }
 export function registerInventoryComparison(app,deps){
+  let pendingDocuments;
+  const documents=()=>pendingDocuments??=readBillTransit(deps.odoo,true,true).then(feed=>{
+    requireValue(feed?.ok===true&&feed.companyId===12&&feed.supplierId===202455&&
+      feed.policy==="inventory-document-quantities-v1"&&typeof feed.partial==="boolean"&&Array.isArray(feed.rows));
+    const result=new Map();
+    for(const {code,name,unit,transit,production} of feed.rows){
+      requireValue(code&&unit&&!result.has(code)&&[transit,production].every(n=>n===null||(Number.isFinite(n)&&n>=0)));
+      result.set(code,{code,name,unit,transit,production});
+    }
+    return result;
+  }).catch(()=>new Map()).finally(()=>{pendingDocuments=undefined;});
   let running;
   const load=()=>running??=comparison(deps).finally(()=>{running=undefined;});
   app.get("/api/generators/seller-catalog",async(req,res)=>{
     res.set("Cache-Control","private, no-store");
     if(!req.verifiedUser)return res.sendStatus(401);
     if(!canAccessPath(req.verifiedUser,"/api/generators/seller-catalog","GET"))return res.sendStatus(403);
-    try{const [inventory,catalog]=await Promise.all([load(),deps.readCol("erpProducts")]);
+    try{const [inventory,catalog,flow]=await Promise.all([load(),deps.readCol("erpProducts"),documents()]);
       if(!inventory.physicalAt)throw Error();
       const byCode=new Map(),ambiguous=new Set();for(const p of catalog){const code=String(p.code||p.sku||"").trim();if(byCode.has(code))ambiguous.add(code);byCode.set(code,p);}
       const showSites=canAccessPath(req.verifiedUser,path,"GET");
-      const products=inventory.rows.flatMap(r=>{
+      const rows=new Map(inventory.rows.map(r=>[r.code,r]));
+      for(const {code,name,unit,transit,production} of flow.values()){
+        if(!rows.has(code)&&(transit>0||production>0))rows.set(code,{code,name,unit,locations:null});
+      }
+      const products=[...rows.values()].flatMap(r=>{
         const p=byCode.get(r.code)||{};
-        if(["inactivo","archived"].includes(p.status)||(!Array.isArray(r.locations)&&!(r.stages?.transit>0||r.stages?.production>0)))return [];
+        const doc=flow.get(r.code);
+        const stages=(!r.unit||r.unit===doc?.unit)?doc:null;
+        if(["inactivo","archived"].includes(p.status)||(!Array.isArray(r.locations)&&!(stages?.transit>0||stages?.production>0)))return [];
         const stock=Array.isArray(r.locations)?freeForDispatch(r.locations):null;
-        const out={id:r.code,code:r.code,name:r.catalogName||r.name||r.code,stock,transit:r.stages?.transit??null,production:r.stages?.production??null,unit:r.unit||"",_catalogDispatch:true};
+        const out={id:r.code,code:r.code,name:r.catalogName||r.name||r.code,stock,transit:stages?.transit??null,production:stages?.production??null,unit:r.unit||stages?.unit||"",_catalogDispatch:true};
         if(r.catalogSalesText)out.description=r.catalogSalesText;
         if(byCode.has(r.code)&&!ambiguous.has(r.code)){
           Object.assign(out,r.sheetPrices||{});

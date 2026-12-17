@@ -33,6 +33,32 @@ function fixture(){
  const deps={odoo,readInventory:async()=>({source:"odoo-po-invoices",complete:true,observedAt:new Date().toISOString(),companies:[{id:7}],rows:[{code:sku,name:"Generador",uomId:1,uomLabel:"Unidades",productIds:[51,52],balance:-2,pending:0,creditUnits:5}]}),readCol:async()=>[{code:"SIN-VINCULO",brand:"BAIFA",category:"generador"}]};
  return {deps,products,quants,locations};
 }
+test("Catálogo: mismo saldo documental que Inventario, sin exponer compras ni perder existencias si falla",async t=>{
+ const {deps}=fixture(),read=deps.odoo.searchRead;
+ const company_id=[12],party={company_id,partner_id:[202455],currency_id:[2,"USD"]},unit=[1,"Unidades"];
+ const data={
+   "purchase.order":[{...party,id:1,state:"purchase",name:"OC-PRIVADA",amount_total:90}],
+   "account.move":[{...party,id:90,state:"posted",name:"FAC-PRIVADA",move_type:"in_invoice",invoice_origin:"OC-PRIVADA",amount_total:40}],
+   "purchase.order.line":[51,88].map((id,i)=>({id,company_id,order_id:[1],product_id:[id,"Equipo"],product_uom:unit,product_qty:i?3:6,qty_received:i?0:1,qty_invoiced:i?0:4,price_total:i?30:60})),
+   "account.move.line":[{id:101,company_id,move_id:[90],product_id:[51],product_uom_id:[1],quantity:4,price_total:40,purchase_line_id:[51]}]
+ };
+ deps.odoo.searchRead=async(m,d,...args)=>{
+   if(m in data)return data[m];
+   if(m==="product.product"&&d[0][0]==="id")return [51,88].map((id,i)=>({id,name:"Equipo",default_code:i?"NUEVO":sku,uom_id:unit}));
+   return read(m,d,...args);
+ };
+ const app=express();
+ app.use((req,res,next)=>{req.verifiedUser={level:"vendedor",moduleAccess:'["generators-ventas"]'};next()});
+ registerInventoryComparison(app,deps);
+ const s=app.listen(0,"127.0.0.1");await new Promise(r=>s.once("listening",r));t.after(()=>s.close());
+ const get=async()=> (await (await fetch("http://127.0.0.1:"+s.address().port+"/api/generators/seller-catalog")).json()).products;
+ const rows=await get(),balances=p=>[p.stock,p.transit,p.production];
+ assert.deepEqual(balances(rows.find(p=>p.code===sku)),[2,3,2]);
+ assert.deepEqual(balances(rows.find(p=>p.code==="NUEVO")),[null,0,3]);
+ assert.doesNotMatch(JSON.stringify(rows),/PRIVADA|supplierId|price_total|amount_total|orderId|invoiceId/);
+ data["account.move"]=null;
+ assert.deepEqual(balances((await get()).find(p=>p.code===sku)),[2,null,null]);
+});
 test("3 físicas en dos almacenes, una reservada, sin sumar saldo −2 ni cinco NC; incluye existencia sin PO",async()=>{
  const {deps}=fixture(),r=await comparison(deps);assert.ok(r.physicalAt);
  const p=r.rows.find(r=>r.code===sku);assert.equal(p.commercial,-2);assert.deepEqual(p.locations.map(l=>[l.name,l.quantity,l.reserved]),[["ATR/Stock",1,0],["GEN/Stock",2,1]]);
