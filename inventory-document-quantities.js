@@ -17,7 +17,9 @@ export function inventoryDocumentQuantities(production,transit,products,po=[]){
    if(!r||!Number.isSafeInteger(l.id)||l.id<=0||seen.has(l.id)){covered=false;continue}
    seen.add(l.id);
    if(l.company_id?.[0]!==12||!uom.get(pid)||l.product_uom?.[0]!==uom.get(pid)||
-      !Number.isFinite(l.product_qty)||l.product_qty<=0||l.qty_received!==l.product_qty)unresolved.add(r.code);
+      !Number.isFinite(l.product_qty)||l.product_qty<=0||(l.qty_received!==l.product_qty&&
+      !(transit.settledReturn?.id===l.id&&transit.settledReturn.productId===pid&&transit.settledReturn.code===r.code&&
+        transit.settledReturn.qty===l.product_qty&&transit.settledReturn.unit===r.unit)))unresolved.add(r.code);
    else received.add(pid);
  }
  for(const [pid,r] of byId)if(!received.has(pid))unresolved.add(r.code);
