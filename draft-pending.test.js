@@ -1,0 +1,20 @@
+import {draftPending,addDraftTransit} from "./draft-pending.js";
+import {createHash} from "node:crypto";
+import assert from "node:assert/strict";
+import test from "node:test";
+const proof=createHash("sha256").update(JSON.stringify([12,202455,7,"A",100,1,5,1])).digest("hex");
+const data={orders:[{id:7,name:"A",amount_total:100,state:"purchase",company_id:[12],partner_id:[202455],currency_id:[1,"USD"]}],po:[{id:1,order_id:[7],company_id:[12],product_qty:5,qty_received:1,qty_invoiced:5,product_uom:[3,"Units"],product_id:[9]}],bills:[],moves:[]};
+data.po[0].price_total=100;
+const db={"purchase.order":[{invoice_ids:[4]}],"stock.picking":[{id:8}],"account.move":[{amount_total:100}],"stock.move":[{purchase_line_id:[1],product_id:[9],product_uom:[3],product_uom_qty:4}]};
+test("draft only with complete matching open receipt",async()=>{
+ const check=(patch={},source=data)=>draftPending({searchRead:async m=>({...db,...patch})[m]},source,proof);
+ assert.equal((await check())[0].qty,4);
+ const response={rows:[]};
+ for(let i=0;i<2;i++)addDraftTransit(response,await check(),data.orders);
+ assert.equal(response.rows.length,1);
+ assert.equal(response.rows[0].value,80);
+ assert.equal(response.rows[0].invoice,"Borrador #4");
+ for(const patch of [{"purchase.order":[{invoice_ids:[4,5]}], "stock.move":db["stock.move"]},{"account.move":[]},{"stock.picking":[]},{"stock.move":[{...db["stock.move"][0],product_uom_qty:3}]}])assert.deepEqual(await check(patch),[]);
+ assert.deepEqual(await check({},{...data,bills:[{purchase_line_id:[1]}]}),[]);
+ assert.deepEqual(await check({},{...data,moves:[{invoice_origin:"A"}]}),[]);
+});
