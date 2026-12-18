@@ -1,3 +1,4 @@
+import {supplierInvoice} from "./supplier-invoice.js";
 import {settleReturn} from "./returned-receipts.js";
 import {applyCommercialEvidence,reviewed} from "./baifa-commercial-evidence.js";
 import {all,byIds} from "./baifa-client-sync.js";
@@ -20,7 +21,19 @@ export async function readBillTransit(odoo,production=false,inventory=false,purc
  const products=await byIds(odoo,"product.product",[...new Set(po.map(l=>id(l.product_id)))],["id","name","default_code","uom_id"],ctx);
  const settled=await settleReturn(odoo,data,transit);
  return inventoryDocumentQuantities(response,settled,products,po)}
- if(purchaseView&&!production)return settleReturn(odoo,data,response);
+ if(purchaseView&&!production){
+  const numbers=new Map(moves.map(m=>[m.id,supplierInvoice(m)]));
+  for(const row of response.rows)row.supplierInvoice=numbers.get(row.invoiceId)||null;
+  const lineOrder=new Map(po.map(l=>[l.id,id(l.order_id)])),docs=new Map(moves.map(m=>[m.id,m])),linked=new Map();
+  for(const l of bills){
+   const orderId=lineOrder.get(id(l.purchase_line_id)),m=docs.get(id(l.move_id));
+   if(!orderId||!m||!numbers.get(m.id))continue;
+   linked.set(orderId+":"+m.id,{orderId,invoiceId:m.id,invoice:m.name,supplierInvoice:numbers.get(m.id)});
+  }
+  for(const r of response.rows)if(r.supplierInvoice||r.commercialRef)linked.set(r.orderId+":"+r.invoiceId,{orderId:r.orderId,invoiceId:r.invoiceId,invoice:r.invoice,supplierInvoice:r.supplierInvoice||r.commercialRef});
+  response.supplierDocuments=[...linked.values()];
+  return settleReturn(odoo,data,response);
+ }
  return response;
 }
 export function reconcileBillTransit({moves,orders,po,bills},production=false){
