@@ -1,4 +1,5 @@
 import express from "express";
+import {zelleMatch} from "./zelle-validation.js";
 import {createHash} from "node:crypto";
 import {all,byIds} from "./baifa-client-sync.js";
 import {CLIENT_LOCK,collectionContext} from "./client-collection-transactions.js";
@@ -16,7 +17,7 @@ const currencyFields=["id","name","partner_id","currency_id","amount_residual","
 async function scoped(odoo,ids){return ids.length?all(odoo,"account.move",[["id","in",ids],["company_id","=",12],["branch_id","=",41],["move_type","=","out_invoice"]],currencyFields,50000,ctx):[]}
 export function receiptFile(data){guard(typeof data==="string"&&data.length<=2800000&&/^[A-Za-z0-9+/]+={0,2}$/.test(data),"Adjunta un PDF, JPG o PNG de hasta 2 MB.");const b=Buffer.from(data,"base64");guard(b.length>10&&b.length<=2*1024*1024&&b.toString("base64")===data,"Archivo no válido.");const mime=b.subarray(0,5).toString()==="%PDF-"?"application/pdf":b.subarray(0,8).toString("hex")==="89504e470d0a1a0a"?"image/png":b.subarray(0,3).toString("hex")==="ffd8ff"?"image/jpeg":null;guard(mime,"Formato no admitido.");return {b,mime,digest:sum(b,"sha256"),sha1:sum(b,"sha1")}}
 // Distinguish exact documents from ledger matches by unique USDT order.
-export async function evidence(odoo,inv,receipt,amount){
+export async function evidence(odoo,inv,receipt,amount,load){
  if(inv.state!=="posted")return {status:"Revisar factura"};
  const docs=await all(odoo,"ir.attachment",[["checksum","=",receipt.sha1],["file_size","<=",2097152],["res_model","in",["account.payment","account.move"]]],["id","res_model","res_id"],50,ctx);
  const targets=model=>docs.filter(d=>d.res_model===model&&Number.isSafeInteger(d.res_id)&&d.res_id>0).map(d=>d.res_id);
@@ -25,7 +26,7 @@ export async function evidence(odoo,inv,receipt,amount){
  const scopedReceipt=id(inv.branch_id)===41&&id(inv.company_id)===12&&inv.move_type==="out_invoice"&&Number.isFinite(amount)&&amount>0&&!!ref&&!!receipt.method;
  const invoiceProof=onInvoice.length>0&&scopedReceipt;
  const orderOnly=!docs.length&&scopedReceipt&&receipt.method==="usdt"&&/^\d{15,32}$/.test(ref);
- if(!docs.length&&!orderOnly)return {status:"Por conciliar"};
+ if(!docs.length&&!orderOnly)return receipt.method==="zelle"?zelleMatch(odoo,inv,receipt,amount,load):{status:"Por conciliar"};
  const domain=[["company_id","=",12],["partner_id","=",id(inv.partner_id)],["payment_type","=","inbound"],["state","=","posted"]];
  if(orderOnly)domain.push(["ref","=",ref],["is_internal_transfer","=",false],["partner_type","=","customer"]);
  else{
@@ -55,6 +56,7 @@ export async function evidence(odoo,inv,receipt,amount){
  const files=await byIds(odoo,"ir.attachment",related.map(a=>a.id),["id","datas"],ctx);
  if(!files.some(a=>related.some(d=>d.id===a.id)&&typeof a.datas==="string"&&a.datas.length<=2800000&&sum(Buffer.from(a.datas,"base64"),"sha256")===receipt.digest)){note="Revisar archivo";continue}
  verified.push({p,allocated})}
+ if(!verified.length&&invoiceProof&&receipt.method==="zelle"&&note==="Por conciliar")return zelleMatch(odoo,inv,receipt,amount,load);
  if(verified.length!==1)return {status:verified.length?"Revisar coincidencias":note};
  const {p,allocated}=verified[0];
  if(allocated.some(a=>id(a.debit_currency_id)!==id(inv.currency_id)||!Number.isFinite(a.debit_amount_currency)||a.debit_amount_currency<=0))return {status:"Revisar moneda"};
@@ -99,6 +101,11 @@ export function summarize(results,checked=true,digits=2){
 }
 export function registerInstallmentReceipts(app,{base,odoo,readCol,pool,wrap}){
  const root=base+"/recibos-cuotas";
+ const loadProof=(invoice,revision,digest)=>async()=>{
+  const {rows}=await pool.query("SELECT contents FROM gen_ar_receipt WHERE invoice_id=$1 AND revision=$2 AND digest=$3",[invoice,revision,digest]);
+  guard(rows.length===1&&sum(rows[0].contents,"sha256")===digest,"Actualiza los recibos.",409);
+  return rows[0].contents;
+ };
  app.get(root,wrap(async(req,res)=>{const plans=await readCol(key),by=new Map(plans.map(p=>[p.id,p]));const invoices=await scoped(odoo,[...by.keys()]);res.json({plans:invoices.map(i=>({id:i.id,number:i.name,client:i.partner_id[1],currency:i.currency_id[1],balance:i.amount_residual,revision:by.get(i.id).revision}))})}));
  app.get(root+"/:invoice",wrap(async(req,res)=>{const n=Number(req.params.invoice),[i]=await scoped(odoo,[n]),plan=(await readCol(key)).find(p=>p.id===n);guard(i&&plan,"Plan no disponible.",404);
  const {rows}=await pool.query("SELECT installment,reference,method,bank,amount,sha1,digest,uploaded_at FROM gen_ar_receipt WHERE invoice_id=$1 AND revision=$2 ORDER BY uploaded_at,digest",[n,plan.revision]);
@@ -108,7 +115,7 @@ export function registerInstallmentReceipts(app,{base,odoo,readCol,pool,wrap}){
    for(const a of rows.filter(v=>v.installment===ix+1)){
     const amount=a.amount==null?null:Number(a.amount);
     let state;
-    try{state=await evidence(odoo,i,a,amount)}catch{state={status:"Sin verificar en Odoo"};checked=false}
+    try{state=await evidence(odoo,i,a,amount,loadProof(n,plan.revision,a.digest))}catch{state={status:"Sin verificar en Odoo"};checked=false}
     receipts.push({id:a.digest,method:a.method||null,reference:a.reference,bank:a.bank||null,amount,uploadedAt:a.uploaded_at,...state});
    }
    results.push({...r,number:ix+1,receipts,reference:receipts[0]?.reference||null,status:i.state!=="posted"?"Revisar factura":"Pendiente de pago"});
@@ -129,7 +136,7 @@ export function registerInstallmentReceipts(app,{base,odoo,readCol,pool,wrap}){
   guard(a&&a.reference===reference&&new Date(a.uploaded_at).toISOString()===uploadedAt,"El recibo cambió o ya fue eliminado.",409);
   const [i]=await scoped(odoo,[n]);
   guard(i?.id===n&&i.name===invoiceNumber&&i.state==="posted"&&id(i.company_id)===12&&id(i.branch_id)===41&&i.move_type==="out_invoice","Factura no disponible.",409);
-  const state=await evidence(odoo,i,a,a.amount==null?null:Number(a.amount));
+  const state=await evidence(odoo,i,a,a.amount==null?null:Number(a.amount),loadProof(n,revision,digest));
   guard(state.status==="Por conciliar"&&!state.paymentId,"Solo se permite eliminar soportes por conciliar.",409);
   const db=await pool.connect();
   try{
