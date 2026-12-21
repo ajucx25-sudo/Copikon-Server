@@ -391,7 +391,7 @@ async function readShipmentArrivals(){
  return result.rows[0]?.items;
 }
 registerProductFlow(app,{odoo,wrap,readCol,readInventory:readBaifaInventory,readShipmentArrivals});
-registerInventoryComparison(app,{odoo,readCol,readInventory:readBaifaInventory,readShipmentArrivals});
+registerInventoryComparison(app,{odoo,readCol,pool,readInventory:readBaifaInventory,readShipmentArrivals});
 registerInventorySheet(app,{readCol,pool,inInventory:async code=>(await comparison({odoo,readCol,readInventory:readBaifaInventory})).rows.find(r=>r.code===code)});
 const soldPark=soldParkRefresh({pool,odoo,readCol,writeCol});
 registerPosventaClientSync(app,{sync:soldPark.sync});

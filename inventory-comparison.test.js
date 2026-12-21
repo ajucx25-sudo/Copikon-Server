@@ -1,4 +1,6 @@
 import test from "node:test";
+import {registerInventorySheet} from "./inventory-sheet.js";
+import {PDFDocument} from "pdf-lib";
 import assert from "node:assert/strict";
 import express from "express";
 import compression from "compression";
@@ -18,6 +20,42 @@ test("Despacho: ocho rutas exactas menos reservas; sin RMA, sububicaciones ni tr
  assert.equal(freeForDispatch(locations),8);
 });
 const sku="BF-C90SAE-60";
+test("Ficha PDF: edición, revisión, reemplazo y lectura del mismo archivo en ambos módulos",async t=>{
+ const {deps}=fixture(),app=express();
+ let items=[{code:sku,brand:"BAIFA",stock:12,imageSource:"manual"}],file;
+ const query=async(sql,args)=>{
+   if(sql.startsWith("SELECT"))return {rows:[{value:args[0]==="erpProducts"?structuredClone(items):file}]};
+   if(sql.startsWith("INSERT"))file=JSON.parse(args[1]);
+   if(sql.startsWith("UPDATE"))items=JSON.parse(args[0]);
+ };
+ deps.pool={query,connect:async()=>({release(){},query})};deps.readCol=async()=>items;
+ app.use(express.json());app.use((req,res,next)=>{const role=req.headers.role;if(role)req.verifiedUser=role==="admin"?{level:"ceo"}:{moduleAccess:[role]};next()});
+ registerInventorySheet(app,deps);registerInventoryComparison(app,deps);
+ const s=app.listen(0,"127.0.0.1");await new Promise(r=>s.once("listening",r));t.after(()=>s.close());
+ const base="http://127.0.0.1:"+s.address().port+"/api/generators/",inv="inventory/product-sheet?code="+sku,cat="seller-catalog?code="+sku;
+ const call=(path,role,body)=>fetch(base+path,{headers:{"Content-Type":"application/json",...(role?{role}:{})},method:body?"PATCH":"GET",body:body&&JSON.stringify(body)});
+ const stock="generators-inventario",sales="generators-ventas";
+ const {product}=await(await call(inv,stock)).json();
+ const doc=await PDFDocument.create();doc.addPage();const bytes=Buffer.from(await doc.save());
+ const patch={revision:product.revision,changes:{sheetPdf:bytes.toString("base64")}};
+ assert.equal((await call(inv,stock,patch)).status,403);
+ assert.equal((await call(inv,"admin",{...patch,changes:{sheetPdf:"aGVsbG8="}})).status,400);
+ const updated=await(await call(inv,"admin",patch)).json(),v=updated.product.sheetPdfVersion;
+ assert.ok(v);assert.equal(items[0].stock,12);assert.equal(items[0].imageSource,"manual");assert.equal(items[0].sheetPdf,undefined);
+ const list=await(await call(cat,sales)).json();assert.equal(list.products.find(x=>x.code===sku).sheetPdfVersion,v);
+ const pdf="&pdf="+v;
+ for(const [path,role] of [[inv,stock],[cat,sales]]){
+   const r=await call(path+pdf,role);assert.equal(r.status,200);assert.equal(r.headers.get("content-type"),"application/pdf");assert.deepEqual(Buffer.from(await r.arrayBuffer()),bytes);
+ }
+ assert.equal((await call(cat+pdf)).status,401);assert.equal((await call(inv+pdf,sales)).status,403);
+ assert.equal((await call(cat.replace(sku,"OTRO")+pdf,sales)).status,404);
+ assert.equal((await call(inv,"admin",patch)).status,409);
+ doc.addPage();const next=Buffer.from(await doc.save());
+ const changed=await(await call(inv,"admin",{revision:updated.product.revision,changes:{sheetPdf:next.toString("base64"),priceExpress:105}})).json();
+ assert.equal(changed.product.priceExpress,105);assert.notEqual(changed.product.sheetPdfVersion,v);
+ assert.equal((await call(cat+pdf,sales)).status,404);
+ assert.deepEqual(Buffer.from(await(await call(cat+"&pdf="+changed.product.sheetPdfVersion,sales)).arrayBuffer()),next);
+});
 test("el tablero recibe solo campos de valoración de la ficha; los duplicados no se valoran",async()=>{
  const {deps}=fixture(),p={code:sku,priceExpress:100,priceDirect:90,priceAlliesPct:-15,costPrice:80};
  deps.readCol=async()=>[p];

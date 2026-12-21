@@ -2,6 +2,7 @@ import {all} from "./baifa-client-sync.js";
 import {catalogStages} from "./catalog-stages.js";
 import {readBillTransit} from "./baifa-bill-transit.js";
 import {canAccessPath} from "./secure-access.js";
+import {sheetVersion,sendSheet} from "./product-pdf.js";
 const path="/api/generators/inventory/comparison";
 const dispatchPaths=new Set(["CCS/STOCK","BTO/STOCK","TDA-B/STOCK","INV/STOCK","ATR/STOCK","VAL/STOCK","MCY/STOCK","GEN/STOCK"]);
 export function freeForDispatch(locations){return Math.max(0,locations.filter(l=>dispatchPaths.has(String(l.name??"").trim().toUpperCase())).reduce((n,l)=>n+l.quantity-l.reserved,0));}
@@ -186,6 +187,7 @@ export function registerInventoryComparison(app,deps){
         if(r.catalogSalesText)out.description=r.catalogSalesText;
         if(byCode.has(r.code)&&!ambiguous.has(r.code)){
           const photoId=catalogPhotoId(p);
+          if(sheetVersion(p))out.sheetPdfVersion=sheetVersion(p);
           if(photoId){eligible.set(r.code,photoId);out.catalogHD=true;}
           Object.assign(out,r.sheetPrices||{});
           out.technical=Object.fromEntries(catalogSpecs.filter(k=>(typeof p[k]==="string"&&p[k].trim())||Number.isFinite(p[k])).map(k=>[k,p[k]]));
@@ -194,6 +196,11 @@ export function registerInventoryComparison(app,deps){
         for(const k of ["brand","category","model","kva","kw","imageUrl"])if(!ambiguous.has(r.code)&&["number","string"].includes(typeof p[k]))out[k]=p[k];
         return [out];
       });
+      if(Object.hasOwn(req.query,"pdf")){
+        const item=products.find(p=>p.code===req.query.code);
+        if(!item)return res.sendStatus(404);
+        return await sendSheet(deps.pool,res,item.code,item.sheetPdfVersion,req.query.pdf);
+      }
       photos=eligible;expires=Date.now()+30*60*1000;
       res.json({physicalAt:inventory.physicalAt,products});
     }catch{res.status(503).json({message:"No se pudo verificar el catálogo."});}

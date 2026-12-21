@@ -2,6 +2,7 @@ import {createHash,randomUUID} from "node:crypto";
 import {canAccessPath} from "./secure-access.js";
 import {localScope} from "./inventory-comparison.js";
 import {photoFromEdit} from "./catalog-photo.js";
+import {validateSheet,storeSheet,sheetVersion,sendSheet} from "./product-pdf.js";
 
 const path="/api/generators/inventory/product-sheet";
 const amounts=["priceExpress","priceDirect","priceAllies"];
@@ -42,6 +43,7 @@ function project(p){
   const scalar=v=>(typeof v==="string"&&v.trim()!=="")||Number.isFinite(v);
   product.technical=Object.fromEntries(technicalFields.filter(k=>scalar(p[k])).map(k=>[k,p[k]]));
   product.gallery=gallery(p.galleryImages);
+  product.sheetPdfVersion=sheetVersion(p);
   if(scalar(p.rentalPrice))product.rentalPrice=p.rentalPrice;
   return {...product,revision:createHash("sha256").update(JSON.stringify([p.id,product])).digest("hex")};
 }
@@ -85,8 +87,11 @@ export function registerInventorySheet(app,{readCol,pool,inInventory}){
       const verified=(!current&&canEdit)||(current&&!localScope(current))?await inInventory(sku):null;
       if(current&&!localScope(current)&&!verified)fail(404,"El código no pertenece a Inventario de Generators.");
       const draft=!current&&canEdit&&!!verified;
+      if(req.method==="GET"&&Object.hasOwn(req.query,"pdf"))return await sendSheet(pool,res,sku,sheetVersion(current),req.query.pdf);
       if(req.method!=="PATCH")product=draft?{...project({code:sku}),revision:`nuevo:${sku}`,draft:true}:project(current);
       else{
+        const hasPdf=Object.hasOwn(req.body?.changes||{},"sheetPdf");
+        if(hasPdf)await validateSheet(req.body.changes.sheetPdf);
         const c=await pool.connect();try{
           await c.query("BEGIN");
           const r=await c.query("SELECT value FROM kv WHERE key=$1 FOR UPDATE",["erpProducts"]);
@@ -97,7 +102,12 @@ export function registerInventorySheet(app,{readCol,pool,inInventory}){
             items.push(created);req.body={...req.body,revision:project(created).revision};
           }
           const record=find(items,sku),previous=gallery(record?.galleryImages)||[];
-          product=update(items,sku,req.body);
+          const {sheetPdf,...changes}=req.body?.changes||{};
+          if(hasPdf&&!Object.keys(changes).length){
+            if(!record)fail(404,"No existe la ficha.");
+            if(req.body.revision!==project(record).revision)fail(409,"La ficha cambió. Ciérrala y vuelve a abrirla.");
+          }else product=update(items,sku,hasPdf?{...req.body,changes}:req.body);
+          if(hasPdf){await storeSheet(c,sku,record,sheetPdf);product=project(record);}
           if(Object.hasOwn(req.body.changes,"gallery")){await storeGallery(c,sku,record,previous,req.body.changes.gallery);product=project(record);}
           await c.query("UPDATE kv SET value=$1::jsonb,updated_at=$2 WHERE key=$3",[JSON.stringify(items),Date.now(),"erpProducts"]);
           await c.query("COMMIT");
