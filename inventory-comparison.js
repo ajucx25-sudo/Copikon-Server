@@ -129,13 +129,13 @@ export function registerInventoryComparison(app,deps){
   // Only products actually returned in an authorized seller catalog are eligible.
   let photos=new Map(),expires=0;
   let pendingDocuments;
-  const documents=()=>pendingDocuments??=readBillTransit(deps.odoo,true,true).then(feed=>{
+  const documents=()=>pendingDocuments??=readBillTransit(deps.odoo,true,true,false,deps.readShipmentArrivals).then(feed=>{
     requireValue(feed?.ok===true&&feed.companyId===12&&feed.supplierId===202455&&
       feed.policy==="inventory-document-quantities-v1"&&typeof feed.partial==="boolean"&&Array.isArray(feed.rows));
     const result=new Map();
-    for(const {code,name,unit,transit,production} of feed.rows){
+    for(const {code,name,unit,transit,production,arrivals} of feed.rows){
       requireValue(code&&unit&&!result.has(code)&&[transit,production].every(n=>n===null||(Number.isFinite(n)&&n>=0)));
-      result.set(code,{code,name,unit,transit,production});
+      result.set(code,{code,name,unit,transit,production,arrivals});
     }
     return result;
   }).catch(()=>new Map()).finally(()=>{pendingDocuments=undefined;});
@@ -182,6 +182,7 @@ export function registerInventoryComparison(app,deps){
         if(["inactivo","archived"].includes(p.status)||(!Array.isArray(r.locations)&&!(stages?.transit>0||stages?.production>0)))return [];
         const stock=Array.isArray(r.locations)?freeForDispatch(r.locations):null;
         const out={id:r.code,code:r.code,name:r.catalogName||r.name||r.code,stock,transit:stages?.transit??null,production:stages?.production??null,unit:r.unit||stages?.unit||"",_catalogDispatch:true};
+        if(stages?.transit>0&&stages.arrivals)out.arrivals=stages.arrivals;
         if(r.catalogSalesText)out.description=r.catalogSalesText;
         if(byCode.has(r.code)&&!ambiguous.has(r.code)){
           const photoId=catalogPhotoId(p);

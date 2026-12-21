@@ -386,8 +386,12 @@ registerBaifaClientSync(app, {odoo, readCol, pool, wrap});
 registerMonthlyClose(app, {odoo, wrap});
 registerInventory(app, {odoo, wrap});
 registerBaifaInventory(app, {odoo, wrap, readInventory: readBaifaInventory});
-registerProductFlow(app,{odoo,wrap,readCol,readInventory:readBaifaInventory});
-registerInventoryComparison(app,{odoo,readCol,readInventory:readBaifaInventory});
+async function readShipmentArrivals(){
+ const result=await pool.query("SELECT value->'items' AS items FROM kv WHERE key = $1",["generatorsShipments"]);
+ return result.rows[0]?.items;
+}
+registerProductFlow(app,{odoo,wrap,readCol,readInventory:readBaifaInventory,readShipmentArrivals});
+registerInventoryComparison(app,{odoo,readCol,readInventory:readBaifaInventory,readShipmentArrivals});
 registerInventorySheet(app,{readCol,pool,inInventory:async code=>(await comparison({odoo,readCol,readInventory:readBaifaInventory})).rows.find(r=>r.code===code)});
 const soldPark=soldParkRefresh({pool,odoo,readCol,writeCol});
 registerPosventaClientSync(app,{sync:soldPark.sync});

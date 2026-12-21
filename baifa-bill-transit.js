@@ -6,7 +6,8 @@ import {applyCommercialEvidence,reviewed} from "./baifa-commercial-evidence.js";
 import {all,byIds} from "./baifa-client-sync.js";
 import {inventoryDocumentQuantities} from "./inventory-document-quantities.js";
 const co=12,vendor=202455,ctx={allowed_company_ids:[co]},id=x=>x?.[0],verified=x=>{if(!x)throw Error("Datos de tránsito incompletos")};
-export async function readBillTransit(odoo,production=false,inventory=false,purchaseView=false){
+import {withArrivals} from "./inventory-arrivals.js";
+export async function readBillTransit(odoo,production=false,inventory=false,purchaseView=false,readShipmentArrivals){
  const scope=[["company_id","=",co]],vendorScope=[...scope,["partner_id","=",vendor]];
  const moves=await all(odoo,"account.move",[...vendorScope,["state","=","posted"],["move_type","in",["in_invoice","in_refund"]]],["id","name","invoice_origin","company_id","partner_id","move_type","state","currency_id","amount_total","reversed_entry_id","ref"],50000,ctx);
  const orders=await all(odoo,"purchase.order",[...vendorScope,["state","in",["purchase","done"]]],["id","name","state","company_id","partner_id","amount_total","currency_id","partner_ref"],50000,ctx);
@@ -14,9 +15,9 @@ export async function readBillTransit(odoo,production=false,inventory=false,purc
  const goods=[["product_id.type","in",["product","consu"]]];
  const po=await fetchLines("purchase.order.line","order_id",orders,goods,["id","order_id","product_id","product_qty","qty_received","product_uom","company_id","price_total","qty_invoiced",...(production?["name"]:[])]);
  const bills=await fetchLines("account.move.line","move_id",moves,[...goods,"|",["display_type","=","product"],["display_type","=",false]],["id","move_id","company_id","purchase_line_id","product_id","product_uom_id","quantity","price_total"]);
- return projectPurchases(odoo,operationalPurchases({moves,orders,po,bills}),production,inventory,purchaseView);
+ return projectPurchases(odoo,operationalPurchases({moves,orders,po,bills}),production,inventory,purchaseView,readShipmentArrivals);
 }
-async function projectPurchases(odoo,data,production,inventory,purchaseView){
+async function projectPurchases(odoo,data,production,inventory,purchaseView,readShipmentArrivals){
  const {moves,orders,po,bills}=data;
  const result=reconcileBillTransit(data,production);
  let files=[];if(orders.some(o=>/BFCI/i.test(o.partner_ref||"")))try{files=await all(odoo,"ir.attachment",[["checksum","in",reviewed.map(p=>p.file)],["mimetype","=","application/pdf"]],["id","checksum","mimetype","res_model","res_id"],500,ctx);if(files.length){try{const links=await all(odoo,"mail.message",[["model","=","purchase.order"],["attachment_ids","in",files.map(f=>f.id)]],["id","res_id","attachment_ids"],500,ctx);files=files.map(f=>({...f,orderLinks:links.filter(x=>x.attachment_ids.includes(f.id)).map(x=>x.res_id)}))}catch{/* only direct document links are available */}}}catch{/* missing evidence must remain under review */}
@@ -33,7 +34,7 @@ async function projectPurchases(odoo,data,production,inventory,purchaseView){
  if(inventory){const transit=applyCommercialEvidence(data,reconcileBillTransit(data,false),files,false);for(const r of transit.rows)for(const l of r.lines)l.productId=productByLine.get(l.id);
  const products=await byIds(odoo,"product.product",[...new Set(po.map(l=>id(l.product_id)))],["id","name","default_code","uom_id"],ctx);
  const settled=await settleReturn(odoo,data,transit);
- return inventoryDocumentQuantities(response,settled,products,po)}
+ return withArrivals(inventoryDocumentQuantities(response,settled,products,po),settled,products,readShipmentArrivals)}
  if(purchaseView&&!production){
   const numbers=new Map(moves.map(m=>[m.id,supplierInvoice(m)]));
   for(const row of response.rows)row.supplierInvoice=numbers.get(row.invoiceId)||null;
