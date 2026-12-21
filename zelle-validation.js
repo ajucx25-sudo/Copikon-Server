@@ -2,6 +2,7 @@ import {execFile} from "node:child_process";
 import {fileURLToPath} from "node:url";
 import {createHash} from "node:crypto";
 import {all} from "./baifa-client-sync.js";
+import {crossMatch} from "./banesco-cross.js";
 const id=v=>Array.isArray(v)?v[0]:v;
 const ctx={allowed_company_ids:[12]};
 const cache=new Map();
@@ -46,9 +47,10 @@ export function bankProof(text,holder,amount,date,ref){
 }
 export async function zelleMatch(odoo,inv,receipt,amount,load,read=localText){
  const pending={status:"Por conciliar"},review={status:"Revisar coincidencias"};
- if(!load||inv.state!=="posted"||id(inv.company_id)!==12||id(inv.branch_id)!==41||inv.move_type!=="out_invoice"||inv.currency_id?.[1]!=="USD"||receipt.method!=="zelle"||!receipt.reference||!Number.isFinite(amount)||amount<=0)return pending;
- const date=senderDate(await read(await load()),amount);
- if(!date)return pending;
+ if(!load||inv.state!=="posted"||id(inv.company_id)!==12||id(inv.branch_id)!==41||inv.move_type!=="out_invoice"||inv.currency_id?.[1]!=="USD"||!["zelle","banescoUsd"].includes(receipt.method)||!receipt.reference||!Number.isFinite(amount)||amount<=0)return pending;
+ const text=await read(await load());
+ const date=senderDate(text,amount);
+ if(!date||receipt.method==="banescoUsd")return crossMatch(odoo,inv,receipt,amount,text,read);
  const domain=[["company_id","=",12],["branch_id","=",41],["partner_id","=",id(inv.partner_id)],["state","=","posted"],["payment_type","=","inbound"],["partner_type","=","customer"],["is_internal_transfer","=",false],["currency_id","=",id(inv.currency_id)],["amount","=",amount],["date","=",date],["journal_id.name","ilike","zelle"]];
  const payments=await all(odoo,"account.payment",domain,["id","ref","name","date","amount","journal_id","move_id","currency_id"],50,ctx);
  const candidates=[];

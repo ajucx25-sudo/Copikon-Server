@@ -26,7 +26,8 @@ export async function evidence(odoo,inv,receipt,amount,load){
  const scopedReceipt=id(inv.branch_id)===41&&id(inv.company_id)===12&&inv.move_type==="out_invoice"&&Number.isFinite(amount)&&amount>0&&!!ref&&!!receipt.method;
  const invoiceProof=onInvoice.length>0&&scopedReceipt;
  const orderOnly=!docs.length&&scopedReceipt&&receipt.method==="usdt"&&/^\d{15,32}$/.test(ref);
- if(!docs.length&&!orderOnly)return receipt.method==="zelle"?zelleMatch(odoo,inv,receipt,amount,load):{status:"Por conciliar"};
+ const bankTransfer=["zelle","banescoUsd"].includes(receipt.method);
+ if(!docs.length&&!orderOnly)return bankTransfer?zelleMatch(odoo,inv,receipt,amount,load):{status:"Por conciliar"};
  const domain=[["company_id","=",12],["partner_id","=",id(inv.partner_id)],["payment_type","=","inbound"],["state","=","posted"]];
  if(orderOnly)domain.push(["ref","=",ref],["is_internal_transfer","=",false],["partner_type","=","customer"]);
  else{
@@ -56,7 +57,7 @@ export async function evidence(odoo,inv,receipt,amount,load){
  const files=await byIds(odoo,"ir.attachment",related.map(a=>a.id),["id","datas"],ctx);
  if(!files.some(a=>related.some(d=>d.id===a.id)&&typeof a.datas==="string"&&a.datas.length<=2800000&&sum(Buffer.from(a.datas,"base64"),"sha256")===receipt.digest)){note="Revisar archivo";continue}
  verified.push({p,allocated})}
- if(!verified.length&&invoiceProof&&receipt.method==="zelle"&&note==="Por conciliar")return zelleMatch(odoo,inv,receipt,amount,load);
+ if(!verified.length&&bankTransfer&&note==="Por conciliar")return zelleMatch(odoo,inv,receipt,amount,load);
  if(verified.length!==1)return {status:verified.length?"Revisar coincidencias":note};
  const {p,allocated}=verified[0];
  if(allocated.some(a=>id(a.debit_currency_id)!==id(inv.currency_id)||!Number.isFinite(a.debit_amount_currency)||a.debit_amount_currency<=0))return {status:"Revisar moneda"};
@@ -64,7 +65,7 @@ export async function evidence(odoo,inv,receipt,amount,load){
  if(amount!=null&&Math.abs(applied-amount)>0.0000001)return {status:"Revisar importe aplicado"};
  return {status:"Pagada · Match",applied,payment:p.name,paymentId:p.id,paymentDate:p.date,matchBy:orderOnly?"usdtOrder":"file"};
 }
-const fields={zelle:"transferHolder",usdt:"orderId",bolivares:"reference",efectivo:"cashReceipt"};
+const fields={zelle:"transferHolder",banescoUsd:"transferHolder",usdt:"orderId",bolivares:"reference",efectivo:"cashReceipt"};
 function label(v){
  guard(typeof v==="string"&&v.trim()&&v.trim().length<=120&&!/[\x00-\x1f]/.test(v),"Completa los datos de la forma de pago.");
  return v.trim()
@@ -159,6 +160,7 @@ export function registerInstallmentReceipts(app,{base,odoo,readCol,pool,wrap}){
  const plan=(await collectionContext.run(db,()=>readCol(key))).find(p=>p.id===n);
  guard(plan?.revision===rev&&plan.rows[j-1]&&plan.currency===i.currency_id[1],"El plan cambió. Actualiza antes de adjuntar.",409);
  const digits=plan.digits??2,{reference,method,bank,amount}=paymentDetails(req.body,digits);
+ guard(method!=="banescoUsd"||plan.currency==="USD","La transferencia Banesco USD requiere una cuota en dólares.");
  const {rows:prior}=await db.query("SELECT amount FROM gen_ar_receipt WHERE invoice_id=$1 AND revision=$2 AND installment=$3",[n,rev,j]);
  const minor=v=>Math.round(Number(v)*10**digits);
  guard(prior.reduce((s,a)=>s+minor(a.amount),minor(amount))<=minor(plan.rows[j-1].amount),"Los montos registrados exceden la cuota.",409);
