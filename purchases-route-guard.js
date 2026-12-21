@@ -10,8 +10,9 @@ export function purchaseRouteGuard(sessions){return async(req,res,next)=>{
  req.baifaPurchaseScope=!admin||req.query.scope==="baifa";return next();
  }catch{return res.sendStatus(503)}
 }}
+import {omittedOrder} from "./baifa-order-scope.js";
 export function scopedPurchaseOrders(payload){
  if(payload.companyId!==12||!Array.isArray(payload.orders)||!Array.isArray(payload.lines))return null;
- const orders=payload.orders.filter(o=>o.supplierId===202455),ids=new Set(orders.map(o=>o.id));
+ const orders=payload.orders.filter(o=>o.supplierId===202455&&!omittedOrder(o.name)),ids=new Set(orders.map(o=>o.id));
  return {orders,lines:payload.lines.filter(l=>ids.has(l.orderId))};
 }

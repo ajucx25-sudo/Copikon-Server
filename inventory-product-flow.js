@@ -1,3 +1,4 @@
+import {omittedOrder} from "./baifa-order-scope.js";
 import {all,byIds} from "./baifa-client-sync.js";
 import {localScope} from "./inventory-comparison.js";
 import {readBillTransit} from "./baifa-bill-transit.js";
@@ -19,10 +20,11 @@ export async function readProductFlow({odoo,readCol,readInventory,includeBillTot
  const ids=ps.map(p=>p.id);if(!ids.length)continue;
  const po=await all(odoo,"purchase.order.line",[["company_id","=",co],["product_id","in",ids],["order_id.partner_id","=",SUPPLIER],["order_id.state","in",["purchase","done"]]],["id","company_id","product_id","order_id","product_uom","product_qty","qty_received"],50000,ctx);
  const orders=await byIds(odoo,"purchase.order",po.map(p=>id(p.order_id)),["id","name","company_id","state","partner_id"],ctx),om=new Map(orders.map(o=>[o.id,o]));
- for(const l of po){const p=products.get(id(l.product_id)),o=om.get(id(l.order_id));ok(p&&ids.includes(p.id)&&o&&o.name&&id(o.partner_id)===SUPPLIER&&id(o.company_id)===co&&id(l.company_id)===co&&["purchase","done"].includes(o.state)&&positive(l.id)&&!purchases.has(l.id));if(id(l.product_uom)!==id(p.uom_id))alerts.add(p.default_code);purchases.set(l.id,{p,l,o,net:0,docs:new Set()})}
+ const ignoredLines=new Set();
+ for(const l of po){const p=products.get(id(l.product_id)),o=om.get(id(l.order_id));ok(p&&ids.includes(p.id)&&o&&o.name&&id(o.partner_id)===SUPPLIER&&id(o.company_id)===co&&id(l.company_id)===co&&["purchase","done"].includes(o.state)&&positive(l.id)&&!purchases.has(l.id));if(omittedOrder(o.name)){ignoredLines.add(l.id);continue}if(id(l.product_uom)!==id(p.uom_id))alerts.add(p.default_code);purchases.set(l.id,{p,l,o,net:0,docs:new Set()})}
  const bills=await all(odoo,"account.move.line",[["company_id","=",co],["product_id","in",ids],["move_id.partner_id","=",SUPPLIER],["move_id.state","=","posted"],["move_id.move_type","in",["in_invoice","in_refund"]],"|",["display_type","=","product"],["display_type","=",false]],["id","company_id","product_id","move_id","purchase_line_id","product_uom_id","quantity"],50000,ctx);
  const moves=await byIds(odoo,"account.move",bills.map(b=>id(b.move_id)),["id","name","state","move_type","company_id","partner_id",...(includeBillTotals?["amount_total","currency_id"]:[])],ctx),mm=new Map(moves.map(m=>[m.id,m]));
- for(const b of bills){const p=products.get(id(b.product_id)),m=mm.get(id(b.move_id)),line=purchases.get(id(b.purchase_line_id));ok(positive(b.id)&&!seen.has(b.id)&&p&&ids.includes(p.id)&&m&&m.name&&id(m.partner_id)===SUPPLIER&&m.state==="posted"&&["in_invoice","in_refund"].includes(m.move_type)&&id(m.company_id)===co&&id(b.company_id)===co);seen.add(b.id);
+ for(const b of bills){const p=products.get(id(b.product_id)),m=mm.get(id(b.move_id)),line=purchases.get(id(b.purchase_line_id));ok(positive(b.id)&&!seen.has(b.id)&&p&&ids.includes(p.id)&&m&&m.name&&id(m.partner_id)===SUPPLIER&&m.state==="posted"&&["in_invoice","in_refund"].includes(m.move_type)&&id(m.company_id)===co&&id(b.company_id)===co);seen.add(b.id);if(ignoredLines.has(id(b.purchase_line_id)))continue;
  if(!line||line.p.id!==p.id||id(b.product_uom_id)!==id(p.uom_id)||!Number.isFinite(b.quantity)||b.quantity<0){alerts.add(p.default_code);if(positive(id(b.purchase_line_id)))conflictingLinks.add(id(b.purchase_line_id));continue}
  if(includeBillTotals&&m.move_type==="in_invoice"&&Number.isFinite(m.amount_total)&&m.amount_total>=0&&typeof m.currency_id?.[1]==="string"&&/^[A-Z]{3}$/.test(m.currency_id[1])){if(!amounts.has(line.l.id))amounts.set(line.l.id,new Map());amounts.get(line.l.id).set(m.id,{id:m.id,number:m.name,total:m.amount_total,currency:m.currency_id[1]})}
  line.net+=b.quantity*(m.move_type==="in_refund"?-1:1);line.docs.add(m.name)}

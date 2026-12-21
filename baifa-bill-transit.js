@@ -1,4 +1,4 @@
-import {draftPending,addDraftTransit} from "./draft-pending.js";
+import {operationalPurchases} from "./baifa-order-scope.js";
 import {reversedPurchase} from "./reversed-purchase.js";
 import {supplierInvoice} from "./supplier-invoice.js";
 import {settleReturn} from "./returned-receipts.js";
@@ -14,10 +14,11 @@ export async function readBillTransit(odoo,production=false,inventory=false,purc
  const goods=[["product_id.type","in",["product","consu"]]];
  const po=await fetchLines("purchase.order.line","order_id",orders,goods,["id","order_id","product_id","product_qty","qty_received","product_uom","company_id","price_total","qty_invoiced",...(production?["name"]:[])]);
  const bills=await fetchLines("account.move.line","move_id",moves,[...goods,"|",["display_type","=","product"],["display_type","=",false]],["id","move_id","company_id","purchase_line_id","product_id","product_uom_id","quantity","price_total"]);
- const data={moves,orders,po,bills};
- const draftLines=!inventory&&(production||purchaseView)?await draftPending(odoo,data):[];
- const draftIds=new Set(draftLines.map(l=>l.id));
- const result=reconcileBillTransit(production&&draftIds.size?{...data,po:po.filter(l=>!draftIds.has(l.id))}:data,production);
+ return projectPurchases(odoo,operationalPurchases({moves,orders,po,bills}),production,inventory,purchaseView);
+}
+async function projectPurchases(odoo,data,production,inventory,purchaseView){
+ const {moves,orders,po,bills}=data;
+ const result=reconcileBillTransit(data,production);
  let files=[];if(orders.some(o=>/BFCI/i.test(o.partner_ref||"")))try{files=await all(odoo,"ir.attachment",[["checksum","in",reviewed.map(p=>p.file)],["mimetype","=","application/pdf"]],["id","checksum","mimetype","res_model","res_id"],500,ctx);if(files.length){try{const links=await all(odoo,"mail.message",[["model","=","purchase.order"],["attachment_ids","in",files.map(f=>f.id)]],["id","res_id","attachment_ids"],500,ctx);files=files.map(f=>({...f,orderLinks:links.filter(x=>x.attachment_ids.includes(f.id)).map(x=>x.res_id)}))}catch{/* only direct document links are available */}}}catch{/* missing evidence must remain under review */}
  const response=applyCommercialEvidence(data,result,files,production);
  if(!inventory&&(production||purchaseView)){
@@ -34,7 +35,6 @@ export async function readBillTransit(odoo,production=false,inventory=false,purc
  const settled=await settleReturn(odoo,data,transit);
  return inventoryDocumentQuantities(response,settled,products,po)}
  if(purchaseView&&!production){
-  addDraftTransit(response,draftLines,orders);
   const numbers=new Map(moves.map(m=>[m.id,supplierInvoice(m)]));
   for(const row of response.rows)row.supplierInvoice=numbers.get(row.invoiceId)||null;
   const lineOrder=new Map(po.map(l=>[l.id,id(l.order_id)])),docs=new Map(moves.map(m=>[m.id,m])),linked=new Map();
