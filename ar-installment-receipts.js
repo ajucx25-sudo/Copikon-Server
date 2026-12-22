@@ -65,7 +65,7 @@ export async function evidence(odoo,inv,receipt,amount,load){
  if(amount!=null&&Math.abs(applied-amount)>0.0000001)return {status:"Revisar importe aplicado"};
  return {status:"Pagada · Match",applied,payment:p.name,paymentId:p.id,paymentDate:p.date,matchBy:orderOnly?"usdtOrder":"file"};
 }
-const fields={zelle:"transferHolder",banescoUsd:"transferHolder",usdt:"orderId",bolivares:"reference",efectivo:"cashReceipt"};
+const fields={zelle:"transferHolder",banescoUsd:"transferHolder",banescoUsa:"transferHolder",usdt:"orderId",bolivares:"reference",efectivo:"cashReceipt"};
 function label(v){
  guard(typeof v==="string"&&v.trim()&&v.trim().length<=120&&!/[\x00-\x1f]/.test(v),"Completa los datos de la forma de pago.");
  return v.trim()
@@ -160,7 +160,7 @@ export function registerInstallmentReceipts(app,{base,odoo,readCol,pool,wrap}){
  const plan=(await collectionContext.run(db,()=>readCol(key))).find(p=>p.id===n);
  guard(plan?.revision===rev&&plan.rows[j-1]&&plan.currency===i.currency_id[1],"El plan cambió. Actualiza antes de adjuntar.",409);
  const digits=plan.digits??2,{reference,method,bank,amount}=paymentDetails(req.body,digits);
- guard(method!=="banescoUsd"||plan.currency==="USD","La transferencia Banesco USD requiere una cuota en dólares.");
+ guard(!["banescoUsd","banescoUsa"].includes(method)||plan.currency==="USD","La transferencia Banesco requiere una cuota en dólares.");
  const {rows:prior}=await db.query("SELECT amount FROM gen_ar_receipt WHERE invoice_id=$1 AND revision=$2 AND installment=$3",[n,rev,j]);
  const minor=v=>Math.round(Number(v)*10**digits);
  guard(prior.reduce((s,a)=>s+minor(a.amount),minor(amount))<=minor(plan.rows[j-1].amount),"Los montos registrados exceden la cuota.",409);

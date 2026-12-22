@@ -1,6 +1,15 @@
 import test from "node:test";import assert from "node:assert/strict";
 import {receiptFile,evidence} from "./ar-installment-receipts.js";
 const data=Buffer.from("%PDF-1.4 recibo ficticio QA").toString("base64"),f=receiptFile(data);
+test("Banesco USA: titular obligatorio y soporte exacto, sin cruce de Panamá",async()=>{
+ const {paymentDetails}=await import("./ar-installment-receipts.js");
+ const input={method:"banescoUsa",transferHolder:"Titular QA",amount:100};
+ assert.throws(()=>paymentDetails({...input,transferHolder:" "}));
+ const r={...f,...paymentDetails(input)};
+ assert.equal(r.method,"banescoUsa");assert.equal(r.reference,"Titular QA");
+ assert.equal((await evidence(api(),inv,r,100)).matchBy,"file");
+ assert.equal((await evidence(api({doc:false}),inv,r,100,()=>assert.fail())).status,"Por conciliar");
+});
 const inv={id:27,partner_id:[3,"Cliente QA"],company_id:[12],currency_id:[2,"USD"],state:"posted"},receipt={reference:"PAGO/1",...f};
 function api({pay=true,duplicates=false,applied=100,curr=2,doc=true,bytes=data,ref="PAGO/1"}={}){return {searchRead:async(model,domain,fields,opts)=>{assert.deepEqual(opts.context.allowed_company_ids,[12]);if(model==="account.payment"){assert(domain.some(x=>x[0]==="company_id"&&x[2]===12)&&domain.some(x=>x[0]==="state"&&x[2]==="posted"));const p={id:1,name:ref,ref:false,move_id:[4],date:"2026-12-10"};return pay?duplicates?[p,{...p,id:2}]:[p]:[]}if(model==="account.partial.reconcile"){assert(domain.some(x=>x[0]==="debit_move_id.move_id"&&x[2]===27));assert(domain.some(x=>x[0]==="credit_move_id.move_id"&&x[2]===4));return applied?[{id:5,debit_currency_id:[curr],debit_amount_currency:applied}]:[]}if(model==="ir.attachment"){if(fields.includes("datas"))return [{id:7,datas:bytes}];assert(domain.some(x=>x[0]==="checksum"&&x[2]===f.sha1));return doc?[{id:7,res_model:"account.move",res_id:4}]:[]}throw Error("Lectura inesperada")}}}
 test("Confirmación exige documento idéntico y pago aplicado al importe de la cuota",async()=>{let result=await evidence(api(),inv,receipt,100);assert.equal(result.status,"Pagada · Match");assert.equal((await evidence(api({ref:"BANCO/0007"}),inv,{...receipt,reference:"COPIKON/0321"},100)).status,"Pagada · Match");assert.equal(result.paymentDate,"2026-12-10");for(const opts of [{pay:false},{duplicates:true},{applied:0},{applied:20},{curr:4},{doc:false},{bytes:Buffer.from("otro recibo").toString("base64")}])assert.notEqual((await evidence(api(opts),inv,receipt,100)).status,"Pagada · Match");assert.notEqual((await evidence(api(),{...inv,state:"cancel"},receipt,100)).status,"Pagada · Match")});
