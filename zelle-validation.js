@@ -53,14 +53,14 @@ export async function zelleMatch(odoo,inv,receipt,amount,load,read=localText){
  let date;
  if(usa){
   const h=once(text,/TRANSFERENCIA BANCARIA NACIONAL\s+\(?COPIKON VENEZUELA\s+\$\s*([\d,]+\.\d{2})\s+ID de seguimiento:\s*(\d{6,24})\s+Fecha de creac[il][oó]n:\s*(\d\d)\/(\d\d)\/(20\d\d)/gi);
-  if(!h||value(h[1])!==amount)return pending;
+  if(!h||value(h[1])!==amount)return {status:"Por conciliar · revisar encabezado del comprobante"};
   date=h[5]+"-"+h[3]+"-"+h[4];
   if(!Number.isFinite(Date.parse(date))||!new Date(date).toISOString().startsWith(date))return pending;
   if(receipt.transfer_number&&receipt.transfer_number!==h[2]&&!/^\d{8}R\d{6,12}$/.test(receipt.transfer_number))return review;
  }else date=senderDate(text,amount);
  if(!date||receipt.method==="banescoUsd")return crossMatch(odoo,inv,receipt,amount,text,read);
  const domain=[["company_id","=",12],["branch_id","=",41],["partner_id","=",id(inv.partner_id)],["state","=","posted"],["payment_type","=","inbound"],["partner_type","=","customer"],["is_internal_transfer","=",false],["currency_id","=",id(inv.currency_id)],["amount","=",amount],["date","=",date],["journal_id.name","ilike","zelle"]];
- if(usa)domain.push(["journal_id.name","=","Banco Banesco Copikon (zelle) USA"],["move_id.reversal_move_id","=",false],["move_id.reversed_entry_id","=",false],["move_id.state","=","posted"]);
+ if(usa)domain.push(["journal_id","=",1768],["move_id.reversal_move_id","=",false],["move_id.reversed_entry_id","=",false],["move_id.state","=","posted"]);
  const payments=await all(odoo,"account.payment",domain,["id","ref","name","date","amount","journal_id","move_id","currency_id"],50,ctx);
  const candidates=[];
  for(const p of payments){
@@ -68,13 +68,13 @@ export async function zelleMatch(odoo,inv,receipt,amount,load,read=localText){
   const lines=await all(odoo,"account.partial.reconcile",[["debit_move_id.move_id","=",inv.id],["credit_move_id.move_id","=",id(p.move_id)]],["id","debit_amount_currency","debit_currency_id"],100,ctx);
   if(lines.length&&lines.every(l=>id(l.debit_currency_id)===id(inv.currency_id)&&Number.isFinite(l.debit_amount_currency)&&l.debit_amount_currency>0)&&Math.abs(lines.reduce((s,l)=>s+l.debit_amount_currency,0)-amount)<1e-7)candidates.push(p);
  }
- if(candidates.length!==1)return candidates.length?review:pending;
+ if(candidates.length!==1)return candidates.length?review:usa?{status:payments.length?"Por conciliar · revisar aplicación a factura":"Por conciliar · sin pago coincidente en Banesco USA"}:pending;
  const [p]=candidates;
  if(usa){
   if(!/^\d{8}R\d{6,12}$/.test(p.ref)||(/^\d{8}R/.test(receipt.transfer_number)&&receipt.transfer_number!==p.ref))return review;
  }else if(!/^\d{6,24}$/.test(p.ref))return pending;
  const docs=await all(odoo,"ir.attachment",[["res_model","=","account.move"],["res_id","=",inv.id],["type","=","binary"],["mimetype","in",["image/jpeg","image/png"]],["file_size","<=",2097152],["create_date",">=",date+" 04:00:00"],["create_date","<",new Date(Date.parse(date)+(usa?2:1)*86400000).toISOString().slice(0,10)+" 04:00:00"]],["id","res_model","res_id"],50,ctx);
- if(!docs.length)return pending;
+ if(!docs.length)return usa?{status:"Por conciliar · falta soporte bancario en factura"}:pending;
  if(docs.length>4)return review;
  let matches=0;
  for(const doc of docs){
@@ -88,6 +88,6 @@ export async function zelleMatch(odoo,inv,receipt,amount,load,read=localText){
    if(row&&row[1]===p.ref&&normal(row[2]).length>=5&&normal(row[2])===normal(receipt.reference)&&value(row[3])===amount)matches++;
   }else if(bankProof(bank,receipt.reference,amount,date,p.ref))matches++;
  }
- if(matches!==1)return matches?review:pending;
+ if(matches!==1)return matches?review:usa?{status:"Por conciliar · revisar soporte bancario y titular"}:pending;
  return {status:"Pagada · Match",matchBy:usa?"banescoUsaBank":"zelleBank",bankReference:p.ref,paymentDate:date,payment:p.name,paymentId:p.id,applied:amount};
 }
