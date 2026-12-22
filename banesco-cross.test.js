@@ -31,7 +31,7 @@ function api(o={}){
 }
 const match=(o={})=>zelleMatch(api(o),{...inv,...o.inv},{...receipt,...o.receipt},1000,()=>o.sender||sender,b=>b.toString());
 test("Transferencia nueva y Zelle anterior: misma cuota, mismo asiento, un solo abono",async()=>{
- const newReceipt=paymentDetails({method:"banescoUsd",amount:1000,transferHolder:"AB Prueba CA"});
+ const newReceipt=paymentDetails({method:"banescoUsd",amount:1000,transferNumber:"000FT123",transferHolder:"AB Prueba CA"});
  const a=await match(),b=await match({receipt:newReceipt});
  assert.equal(a.matchBy,"banescoCross");assert.deepEqual(a,b);
  assert.equal(a.bankReference,"3210");assert(!JSON.stringify(a).includes("9876543210"));

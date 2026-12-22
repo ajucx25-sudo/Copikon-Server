@@ -7,7 +7,7 @@ const ctx={allowed_company_ids:[12]},key="adminMaintenance:generatorsAR:v1",id=x
 const guard=(b,msg,status=400)=>{if(!b)throw Object.assign(new Error(msg),{status})};
 const sum=(b,algo)=>createHash(algo).update(b).digest("hex");
 export const receiptSchema=`CREATE TABLE IF NOT EXISTS gen_ar_receipt (invoice_id bigint NOT NULL, revision integer NOT NULL, installment integer NOT NULL, reference text NOT NULL, mime text NOT NULL, contents bytea NOT NULL, sha1 text NOT NULL, digest text NOT NULL UNIQUE, uploaded_by bigint NOT NULL, uploaded_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(invoice_id,revision,installment));
-ALTER TABLE gen_ar_receipt ADD COLUMN IF NOT EXISTS method text, ADD COLUMN IF NOT EXISTS bank text, ADD COLUMN IF NOT EXISTS amount numeric;
+ALTER TABLE gen_ar_receipt ADD COLUMN IF NOT EXISTS method text, ADD COLUMN IF NOT EXISTS bank text, ADD COLUMN IF NOT EXISTS amount numeric, ADD COLUMN IF NOT EXISTS transfer_number text;
 DO $$ BEGIN
  IF EXISTS (SELECT FROM pg_constraint WHERE conrelid='gen_ar_receipt'::regclass AND contype='p' AND cardinality(conkey)=3) THEN
  ALTER TABLE gen_ar_receipt DROP CONSTRAINT gen_ar_receipt_pkey, ADD PRIMARY KEY(invoice_id,revision,installment,digest);
@@ -76,7 +76,8 @@ export function paymentDetails(body,digits=2){
  const reference=label(body[fields[method]]),bank=method==="bolivares"?label(body.bank):null;
  const amount=body.amount,scale=10**digits;
  guard(typeof amount==="number"&&amount>0&&Number.isSafeInteger(Math.round(amount*scale))&&Math.round(amount*scale)/scale===amount,"Monto no válido en la moneda de la cuota.");
- return {method,reference,bank,amount}
+ const transferNumber=fields[method]==="transferHolder"?label(body.transferNumber):null;
+ return {method,reference,bank,amount,transferNumber}
 }
 export function summarize(results,checked=true,digits=2){
  const scale=10**digits,minor=n=>Math.round(n*scale),all=results.flatMap(r=>r.receipts);
@@ -109,7 +110,7 @@ export function registerInstallmentReceipts(app,{base,odoo,readCol,pool,wrap}){
  };
  app.get(root,wrap(async(req,res)=>{const plans=await readCol(key),by=new Map(plans.map(p=>[p.id,p]));const invoices=await scoped(odoo,[...by.keys()]);res.json({plans:invoices.map(i=>({id:i.id,number:i.name,client:i.partner_id[1],currency:i.currency_id[1],balance:i.amount_residual,revision:by.get(i.id).revision}))})}));
  app.get(root+"/:invoice",wrap(async(req,res)=>{const n=Number(req.params.invoice),[i]=await scoped(odoo,[n]),plan=(await readCol(key)).find(p=>p.id===n);guard(i&&plan,"Plan no disponible.",404);
- const {rows}=await pool.query("SELECT installment,reference,method,bank,amount,sha1,digest,uploaded_at FROM gen_ar_receipt WHERE invoice_id=$1 AND revision=$2 ORDER BY uploaded_at,digest",[n,plan.revision]);
+ const {rows}=await pool.query("SELECT installment,reference,method,bank,amount,sha1,digest,uploaded_at,transfer_number FROM gen_ar_receipt WHERE invoice_id=$1 AND revision=$2 ORDER BY uploaded_at,digest",[n,plan.revision]);
  const results=[];let checked=true;
  for(const [ix,r] of plan.rows.entries()){
    const receipts=[];
@@ -117,7 +118,7 @@ export function registerInstallmentReceipts(app,{base,odoo,readCol,pool,wrap}){
     const amount=a.amount==null?null:Number(a.amount);
     let state;
     try{state=await evidence(odoo,i,a,amount,loadProof(n,plan.revision,a.digest))}catch{state={status:"Sin verificar en Odoo"};checked=false}
-    receipts.push({id:a.digest,method:a.method||null,reference:a.reference,bank:a.bank||null,amount,uploadedAt:a.uploaded_at,...state});
+    receipts.push({id:a.digest,method:a.method||null,reference:a.reference,transferNumber:a.transfer_number||null,bank:a.bank||null,amount,uploadedAt:a.uploaded_at,...state});
    }
    results.push({...r,number:ix+1,receipts,reference:receipts[0]?.reference||null,status:i.state!=="posted"?"Revisar factura":"Pendiente de pago"});
  }
@@ -159,12 +160,12 @@ export function registerInstallmentReceipts(app,{base,odoo,readCol,pool,wrap}){
  await db.query("BEGIN");await db.query("SELECT pg_advisory_xact_lock($1)",[CLIENT_LOCK]);
  const plan=(await collectionContext.run(db,()=>readCol(key))).find(p=>p.id===n);
  guard(plan?.revision===rev&&plan.rows[j-1]&&plan.currency===i.currency_id[1],"El plan cambió. Actualiza antes de adjuntar.",409);
- const digits=plan.digits??2,{reference,method,bank,amount}=paymentDetails(req.body,digits);
+ const digits=plan.digits??2,{reference,method,bank,amount,transferNumber}=paymentDetails(req.body,digits);
  guard(!["banescoUsd","banescoUsa"].includes(method)||plan.currency==="USD","La transferencia Banesco requiere una cuota en dólares.");
  const {rows:prior}=await db.query("SELECT amount FROM gen_ar_receipt WHERE invoice_id=$1 AND revision=$2 AND installment=$3",[n,rev,j]);
  const minor=v=>Math.round(Number(v)*10**digits);
  guard(prior.reduce((s,a)=>s+minor(a.amount),minor(amount))<=minor(plan.rows[j-1].amount),"Los montos registrados exceden la cuota.",409);
- const ins=await db.query("INSERT INTO gen_ar_receipt(invoice_id,revision,installment,reference,mime,contents,sha1,digest,uploaded_by,method,bank,amount) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING RETURNING installment",[n,rev,j,reference,file.mime,file.b,file.sha1,file.digest,req.verifiedUser.id,method,bank,amount]);
+ const ins=await db.query("INSERT INTO gen_ar_receipt(invoice_id,revision,installment,reference,mime,contents,sha1,digest,uploaded_by,method,bank,amount,transfer_number) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING RETURNING installment",[n,rev,j,reference,file.mime,file.b,file.sha1,file.digest,req.verifiedUser.id,method,bank,amount,transferNumber]);
  guard(ins.rowCount===1,"El archivo ya está registrado.",409);await db.query("COMMIT");res.status(201).json({ok:true})
  }catch(e){await db.query("ROLLBACK");throw e}finally{db.release()}}));
  app.get(root+"/:invoice/:number/archivo",wrap(async(req,res)=>{

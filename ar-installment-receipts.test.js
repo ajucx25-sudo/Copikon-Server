@@ -1,9 +1,19 @@
 import test from "node:test";import assert from "node:assert/strict";
 import {receiptFile,evidence} from "./ar-installment-receipts.js";
+test("Número obligatorio y separado del titular; ceros y letras intactos",()=>{
+ for(const method of ["banescoUsd","banescoUsa","zelle"]){
+  const p={method,amount:50,transferHolder:"Ejemplo"};
+  for(const transferNumber of [undefined,"  ",123])assert.throws(()=>paymentDetails({...p,transferNumber}));
+  const r=paymentDetails({...p,transferNumber:" 000FT-A1 "});
+  assert.equal(r.reference,"Ejemplo");assert.equal(r.transferNumber,"000FT-A1");
+ }
+ assert.equal(paymentDetails({method:"bolivares",bank:"Banco",reference:"00001",amount:50}).reference,"00001");
+ assert.throws(()=>paymentDetails({method:"bolivares",bank:"Banco",reference:" ",amount:50}));
+});
 const data=Buffer.from("%PDF-1.4 recibo ficticio QA").toString("base64"),f=receiptFile(data);
 test("Banesco USA: titular obligatorio y soporte exacto, sin cruce de Panamá",async()=>{
  const {paymentDetails}=await import("./ar-installment-receipts.js");
- const input={method:"banescoUsa",transferHolder:"Titular QA",amount:100};
+ const input={method:"banescoUsa",transferHolder:"Titular QA",transferNumber:"000FT123",amount:100};
  assert.throws(()=>paymentDetails({...input,transferHolder:" "}));
  const r={...f,...paymentDetails(input)};
  assert.equal(r.method,"banescoUsa");assert.equal(r.reference,"Titular QA");
@@ -85,7 +95,7 @@ test("Eliminar: solo CEO, exige coincidencia, rechaza conciliado y no afecta otr
 import {paymentDetails,summarize} from "./ar-installment-receipts.js";
 test("Cuatro medios: datos específicos y monto obligatorio",()=>{
  for(const [method,key] of Object.entries({zelle:"transferHolder",usdt:"orderId",efectivo:"cashReceipt",bolivares:"reference"})){
-  const payload={method,amount:20.15,[key]:"0012",bank:"Banco de prueba"};
+  const payload={method,transferNumber:"00012",amount:20.15,[key]:"0012",bank:"Banco de prueba"};
   assert.equal(paymentDetails(payload).reference,"0012");
   assert.throws(()=>paymentDetails({...payload,[key]:"  "}));
   for(const amount of [undefined,0,-1,0.001,"50",Infinity])assert.throws(()=>paymentDetails({...payload,amount}));
