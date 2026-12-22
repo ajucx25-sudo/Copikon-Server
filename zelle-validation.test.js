@@ -23,6 +23,15 @@ async function match(o={}){
  }};
  return zelleMatch(api,{...inv,...o.inv},{...receipt,...o.r},1000,()=>o.sender||sender,x=>x.toString());
 }
+test("Banesco USA: dos comprobantes y aplicación única; sin confundir seguimiento y referencia",async()=>{
+ const r={method:"banescoUsa",reference:"Prueba Digital"};
+ const p={journal_id:[4,"Banco Banesco Copikon (zelle) USA"],ref:"20261215R123456"};
+ const sender="TRANSFERENCIA BANCARIA NACIONAL\nCOPIKON VENEZUELA $1,000.00\nID de seguimiento: 1112223 Fecha de creaclon: 12/14/2026";
+ const proof="pending 1000 ONLINE BANKING INTERNAL TRNSF20261215R123456 PRUEBA DIGITAL $1,000.00";
+ const run=o=>match({r,p,sender,proof,...o});
+ for(const transfer_number of [null,"1112223",p.ref])assert.equal((await run({r:{...r,transfer_number}})).matchBy,"banescoUsaBank");
+ for(const bad of [{duplicate:true},{none:true},{amount:500},{missing:true},{r:{...r,transfer_number:"3333333"}},{r:{...r,reference:"Otro titular"}},{proof:proof.replace("123456","111111")},{sender:"COPIKON"}])assert.equal((await run(bad)).applied,undefined);
+});
 test("Zelle con archivos distintos: comprobante, validación y aplicación contable",async()=>{
  const result=await match();
  assert.equal(result.matchBy,"zelleBank");assert.equal(result.bankReference,payment.ref);

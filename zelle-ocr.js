@@ -11,5 +11,10 @@ if(!["png","jpg"].includes(type)||!width||!height||width*height>6000000||Math.ma
 const w=await createWorker("eng",1,{langPath:eng.langPath+"_best_int",cacheMethod:"none",errorHandler:()=>process.exit(2)});
 try{
  const result=await w.recognize(input);
- process.stdout.write(JSON.stringify(result.data.text.slice(0,5000)));
+ let text=result.data.text;
+ if(type==="jpg"&&width<600&&height>90&&height*width<900000&&/TRANSFERENCIA BANCARIA NACIONAL/i.test(text)){
+  const {header}=await import("./usa-header.js");
+  text+="\n"+(await w.recognize(header(input))).data.text;
+ }
+ process.stdout.write(JSON.stringify(text.slice(0,5000)));
 }finally{await w.terminate()}

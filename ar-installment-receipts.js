@@ -26,7 +26,7 @@ export async function evidence(odoo,inv,receipt,amount,load){
  const scopedReceipt=id(inv.branch_id)===41&&id(inv.company_id)===12&&inv.move_type==="out_invoice"&&Number.isFinite(amount)&&amount>0&&!!ref&&!!receipt.method;
  const invoiceProof=onInvoice.length>0&&scopedReceipt;
  const orderOnly=!docs.length&&scopedReceipt&&receipt.method==="usdt"&&/^\d{15,32}$/.test(ref);
- const bankTransfer=["zelle","banescoUsd"].includes(receipt.method);
+ const bankTransfer=["zelle","banescoUsd","banescoUsa"].includes(receipt.method);
  if(!docs.length&&!orderOnly)return bankTransfer?zelleMatch(odoo,inv,receipt,amount,load):{status:"Por conciliar"};
  const domain=[["company_id","=",12],["partner_id","=",id(inv.partner_id)],["payment_type","=","inbound"],["state","=","posted"]];
  if(orderOnly)domain.push(["ref","=",ref],["is_internal_transfer","=",false],["partner_type","=","customer"]);
@@ -134,7 +134,7 @@ export function registerInstallmentReceipts(app,{base,odoo,readCol,pool,wrap}){
   guard([n,j,revision].every(v=>Number.isSafeInteger(v)&&v>0)&&confirm===true&&typeof digest==="string"&&/^[a-f0-9]{64}$/.test(digest)&&typeof uploadedAt==="string"&&Number.isFinite(Date.parse(uploadedAt))&&typeof reference==="string"&&typeof invoiceNumber==="string","Confirma el recibo exacto.");
   const args=[n,revision,j,digest];
   const where="invoice_id=$1 AND revision=$2 AND installment=$3 AND digest=$4";
-  const {rows:[a]}=await pool.query("SELECT reference,digest,sha1,amount,uploaded_at,method FROM gen_ar_receipt WHERE "+where,args);
+  const {rows:[a]}=await pool.query("SELECT reference,digest,sha1,amount,uploaded_at,method,transfer_number FROM gen_ar_receipt WHERE "+where,args);
   guard(a&&a.reference===reference&&new Date(a.uploaded_at).toISOString()===uploadedAt,"El recibo cambió o ya fue eliminado.",409);
   const [i]=await scoped(odoo,[n]);
   guard(i?.id===n&&i.name===invoiceNumber&&i.state==="posted"&&id(i.company_id)===12&&id(i.branch_id)===41&&i.move_type==="out_invoice","Factura no disponible.",409);

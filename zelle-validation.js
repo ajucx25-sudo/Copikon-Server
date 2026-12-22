@@ -47,11 +47,20 @@ export function bankProof(text,holder,amount,date,ref){
 }
 export async function zelleMatch(odoo,inv,receipt,amount,load,read=localText){
  const pending={status:"Por conciliar"},review={status:"Revisar coincidencias"};
- if(!load||inv.state!=="posted"||id(inv.company_id)!==12||id(inv.branch_id)!==41||inv.move_type!=="out_invoice"||inv.currency_id?.[1]!=="USD"||!["zelle","banescoUsd"].includes(receipt.method)||!receipt.reference||!Number.isFinite(amount)||amount<=0)return pending;
+ if(!load||inv.state!=="posted"||id(inv.company_id)!==12||id(inv.branch_id)!==41||inv.move_type!=="out_invoice"||inv.currency_id?.[1]!=="USD"||!["zelle","banescoUsd","banescoUsa"].includes(receipt.method)||!receipt.reference||!Number.isFinite(amount)||amount<=0)return pending;
  const text=await read(await load());
- const date=senderDate(text,amount);
+ const usa=receipt.method==="banescoUsa";
+ let date;
+ if(usa){
+  const h=once(text,/TRANSFERENCIA BANCARIA NACIONAL\s+\(?COPIKON VENEZUELA\s+\$\s*([\d,]+\.\d{2})\s+ID de seguimiento:\s*(\d{6,24})\s+Fecha de creac[il][oó]n:\s*(\d\d)\/(\d\d)\/(20\d\d)/gi);
+  if(!h||value(h[1])!==amount)return pending;
+  date=h[5]+"-"+h[3]+"-"+h[4];
+  if(!Number.isFinite(Date.parse(date))||!new Date(date).toISOString().startsWith(date))return pending;
+  if(receipt.transfer_number&&receipt.transfer_number!==h[2]&&!/^\d{8}R\d{6,12}$/.test(receipt.transfer_number))return review;
+ }else date=senderDate(text,amount);
  if(!date||receipt.method==="banescoUsd")return crossMatch(odoo,inv,receipt,amount,text,read);
  const domain=[["company_id","=",12],["branch_id","=",41],["partner_id","=",id(inv.partner_id)],["state","=","posted"],["payment_type","=","inbound"],["partner_type","=","customer"],["is_internal_transfer","=",false],["currency_id","=",id(inv.currency_id)],["amount","=",amount],["date","=",date],["journal_id.name","ilike","zelle"]];
+ if(usa)domain.push(["journal_id.name","=","Banco Banesco Copikon (zelle) USA"],["move_id.reversal_move_id","=",false],["move_id.reversed_entry_id","=",false],["move_id.state","=","posted"]);
  const payments=await all(odoo,"account.payment",domain,["id","ref","name","date","amount","journal_id","move_id","currency_id"],50,ctx);
  const candidates=[];
  for(const p of payments){
@@ -61,8 +70,10 @@ export async function zelleMatch(odoo,inv,receipt,amount,load,read=localText){
  }
  if(candidates.length!==1)return candidates.length?review:pending;
  const [p]=candidates;
- if(!/^\d{6,24}$/.test(p.ref))return pending;
- const docs=await all(odoo,"ir.attachment",[["res_model","=","account.move"],["res_id","=",inv.id],["type","=","binary"],["mimetype","in",["image/jpeg","image/png"]],["file_size","<=",2097152],["create_date",">=",date+" 04:00:00"],["create_date","<",new Date(Date.parse(date)+86400000).toISOString().slice(0,10)+" 04:00:00"]],["id","res_model","res_id"],50,ctx);
+ if(usa){
+  if(!/^\d{8}R\d{6,12}$/.test(p.ref)||(/^\d{8}R/.test(receipt.transfer_number)&&receipt.transfer_number!==p.ref))return review;
+ }else if(!/^\d{6,24}$/.test(p.ref))return pending;
+ const docs=await all(odoo,"ir.attachment",[["res_model","=","account.move"],["res_id","=",inv.id],["type","=","binary"],["mimetype","in",["image/jpeg","image/png"]],["file_size","<=",2097152],["create_date",">=",date+" 04:00:00"],["create_date","<",new Date(Date.parse(date)+(usa?2:1)*86400000).toISOString().slice(0,10)+" 04:00:00"]],["id","res_model","res_id"],50,ctx);
  if(!docs.length)return pending;
  if(docs.length>4)return review;
  let matches=0;
@@ -70,8 +81,13 @@ export async function zelleMatch(odoo,inv,receipt,amount,load,read=localText){
   if(doc.res_id!==inv.id||doc.res_model!=="account.move")return review;
   const files=await all(odoo,"ir.attachment",[["id","=",doc.id],["res_model","=","account.move"],["res_id","=",inv.id],["file_size","<=",2097152]],["id","datas"],1,ctx);
   if(files.length!==1||files[0].id!==doc.id||typeof files[0].datas!=="string")return review;
-  if(bankProof(await read(Buffer.from(files[0].datas,"base64")),receipt.reference,amount,date,p.ref))matches++;
+  const bank=await read(Buffer.from(files[0].datas,"base64"));
+  if(usa){
+   // A screenshot alone never proves payment. Require the posted application above.
+   const row=bank.trim().match(/^(?:pending\s+)?\d+ ONLINE BANKING INTERNAL TRNSF\s*(\d{8}R\d{6,12})\s+([^\n$]+?)\s+\$\s*([\d,]+\.\d{2})$/i);
+   if(row&&row[1]===p.ref&&normal(row[2]).length>=5&&normal(row[2])===normal(receipt.reference)&&value(row[3])===amount)matches++;
+  }else if(bankProof(bank,receipt.reference,amount,date,p.ref))matches++;
  }
  if(matches!==1)return matches?review:pending;
- return {status:"Pagada · Match",matchBy:"zelleBank",bankReference:p.ref,paymentDate:date,payment:p.name,paymentId:p.id,applied:amount};
+ return {status:"Pagada · Match",matchBy:usa?"banescoUsaBank":"zelleBank",bankReference:p.ref,paymentDate:date,payment:p.name,paymentId:p.id,applied:amount};
 }
